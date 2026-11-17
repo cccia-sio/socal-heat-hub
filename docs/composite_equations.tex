@@ -17,7 +17,7 @@
 \setlength{\belowrulesep}{3pt}
 \newcommand{\rowsep}{\specialrule{0.3pt}{3pt}{3pt}}
 \newcommand{\R}{\operatorname{R}}
-\newcommand{\PCA}{\R\!\left(\sum_{m} w_m P_m\right)}
+\newcommand{\GB}{\R\!\left(\frac{1}{G}\sum_{g=1}^{G}\frac{1}{n_g}\sum_{j \in g} z_j\right)}
 % Option label: name, then smaller lines under it (separate them with \\).
 \newcommand{\opt}[2]{{\renewcommand{\arraystretch}{1}\begin{tabular}[c]{@{}l@{}}#1\\\small #2\end{tabular}}}
 
@@ -35,7 +35,7 @@
 \rowsep
 1b & \opt{Ranked average}{exposure: days-over-threshold rank} & \R(D) & \vdots & \vdots \\
 \rowsep
-2a & \opt{Ranked product}{exposure: temperature rank} & \R\!\left(\frac{1}{K}\sum_{k=1}^{K} z_k\right) & \PCA & \PCA \\
+2a & \opt{Ranked product}{exposure: temperature rank} & \R\!\left(\frac{1}{K}\sum_{k=1}^{K} z_k\right) & \GB & \GB \\
 \rowsep
 2b & \opt{Ranked product}{exposure: days-over-threshold rank} & \R(D) & \vdots & \vdots \\
 \rowsep
@@ -53,10 +53,10 @@ D & \in [0, L] & days (Daytime) or nights (Nighttime) at or above threshold $T$ 
 z_k & \in (-\infty, \infty) & z-score of heat-mode layer $k$ &
 H & \in [0, \infty) & degree-days above $T$ in the season: $\sum \max(0,\, T_{\max} - T)$ over days ($T_{\min}$, nights) \\
 \rowsep
-P_m & \in (-\infty, \infty) & score of principal component $m$ of the pillar's variables &
+z_j & \in (-\infty, \infty) & z-score of selected variable $j$, signed so high = more sensitivity ($S$) or capacity ($A$) &
 L & \in \{181, 184, 365\} & days in season: 184 Summer (May--Oct), 181 Winter (Nov--Apr), 365 All year \\
 \rowsep
-w_m & \in (0, 1] & $\lambda_m / \sum_j \lambda_j$, eigenvalue share; components with $\lambda_m > 1$ &
+G,\, n_g & \in \{1, 2, \dots\} & sidebar groups with a selected variable; $n_g$ selected in group $g$ &
 T & \in [55, 105] & threshold (\textdegree F), user-set: days 65--105, nights 55--80; default: climate-zone health thresholds \\
 \rowsep
 S & \in (0, 100] & sensitivity rank; high = more sensitive &

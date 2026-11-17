@@ -2050,7 +2050,8 @@ var PMETA = {
 // hue — this is the brand blue used by the PDF title rule and the popup buttons,
 // which keeps it from reading as a fourth pillar next to the three PMETA cards.
 var _DT_CARD_ACCENT = "#2563eb";
-var SREF = {exposure:"mean_tmax", sensitivity:"bphigh_prev", adaptive:"income_pctile"};
+// Sidebar group of each variable: pillar scores average within groups first.
+var SUBOF = {}; VM.forEach(function(v){ SUBOF[v.key] = v.sub; });
 
 /* ================================================================
    STATE
@@ -4194,8 +4195,20 @@ function pillarPCA(pid,keys){
       flip.push(1);
     }
   }
-  if(P===1){var raw=[];for(i=0;i<N;i++)raw.push(X[i][0]);
-    return{scores:pctRank(raw),pcs:[{scores:pctRank(raw),pct:100,loadings:[flip[0]]}],nret:1,totvar:100,keys:keys};}
+  // Pillar score: average the selected variables within each sidebar group, then
+  // average the groups, so each group counts once however many of its variables
+  // are on and every variable pushes its pillar the right way. PCA below only
+  // feeds the Primary Spatial Patterns layers. (Scoring the pillar as a blend of
+  // principal components ran backwards on the default Sensitivity pair, whose one
+  // retained component is the difference of SVI and Age 65+.) Mirrored in
+  // build_hero_figure.py (pillar_score).
+  var gi={},gs=[],wt=new Array(P);
+  for(j=0;j<P;j++){var g=SUBOF[keys[j]]||keys[j];if(!(g in gi)){gi[g]=gs.length;gs.push([]);}gs[gi[g]].push(j);}
+  gs.forEach(function(js){js.forEach(function(j){wt[j]=1/(gs.length*js.length);});});
+  var score=new Array(N);
+  for(i=0;i<N;i++){var t=0;for(j=0;j<P;j++)t+=wt[j]*X[i][j];score[i]=t;}
+  if(P===1)
+    return{scores:pctRank(score),weights:wt,groups:1,pcs:[{scores:pctRank(score),pct:100,loadings:[flip[0]]}],nret:1,totvar:100,keys:keys};
   // cov — init all rows first so C[j][i] works when j>i
   var C=[];for(i=0;i<P;i++){C[i]=[];for(j=0;j<P;j++)C[i][j]=0;}
   for(i=0;i<P;i++)for(j=i;j<P;j++){var s=0;for(k=0;k<N;k++)s+=X[k][i]*X[k][j];C[i][j]=C[j][i]=s/(N-1);}
@@ -4210,17 +4223,11 @@ function pillarPCA(pid,keys){
   // project
   var sc=[];for(i=0;i<N;i++){sc[i]=[];for(k=0;k<P;k++){
     var s=0,ei=ord[k];for(j=0;j<P;j++)s+=X[i][j]*eig.V[j][ei];sc[i][k]=s;}}
-  // sign ref
-  var ref=SREF[pid],ri=keys.indexOf(ref);if(ri<0)ri=0;
-  var rc=[];for(i=0;i<N;i++)rc.push(X[i][ri]);
-  // Orient EVERY component to the pillar's risk reference before it is used.
-  // Eigenvector signs are arbitrary, so an unanchored PC used to enter the
-  // weighted composite below with inverted polarity and cancel risk instead of
-  // adding it — which also made the pillar score depend on which eigen solver
-  // ran (numpy and this Jacobi routine disagreed at r=0.33 on the default
-  // sensitivity selection, moving 32% of tracts to a different dominant
-  // driver). Loadings flip with their scores so the "Driven by" tooltip and the
-  // Primary Spatial Patterns layers stay in sync.
+  // Point each pattern the way the pillar score runs (eigenvector signs are
+  // arbitrary), so a high pattern value reads as more of the pillar. Loadings flip
+  // with their scores so the "Driven by" tooltip and the Primary Spatial Patterns
+  // layers stay in sync.
+  var rc=score;
   for(k=0;k<P;k++){
     var pcCol=[];for(i=0;i<N;i++)pcCol.push(sc[i][k]);
     if(corrXY(rc,pcCol)<0){
@@ -4228,10 +4235,6 @@ function pillarPCA(pid,keys){
       for(j=0;j<P;j++)eig.V[j][ord[k]]=-eig.V[j][ord[k]];
     }
   }
-  // weighted composite
-  var wts=vr.slice(0,nret),ws=0;for(i=0;i<wts.length;i++)ws+=wts[i];
-  var w=new Array(N);for(i=0;i<N;i++){w[i]=0;for(k=0;k<nret;k++)w[i]+=sc[i][k]*wts[k]/ws;}
-  if(corrXY(rc,w)<0)for(i=0;i<N;i++)w[i]=-w[i];
   // individual PCs (also capture loadings, sign-aligned with scores)
   var nex=Math.min(Math.max(3,nret),P),pcs=[];
   for(k=0;k<nex;k++){
@@ -4247,7 +4250,7 @@ function pillarPCA(pid,keys){
     pcs.push({scores:pctRank(raw),pct:Math.round(vr[k]*1000)/10,loadings:ldOrig});
   }
   var tv=0;for(i=0;i<nret;i++)tv+=vr[i];
-  return{scores:pctRank(w),pcs:pcs,nret:nret,totvar:Math.round(tv*1000)/10,keys:keys};
+  return{scores:pctRank(score),weights:wt,groups:gs.length,pcs:pcs,nret:nret,totvar:Math.round(tv*1000)/10,keys:keys};
 }
 
 // A layer's per-tract values under the current scenario (climate delta added).
@@ -4575,22 +4578,15 @@ function expModeScores(st){
   _expModeCache[tok]=out;
   return out;
 }
-// Rank a pillar PCA result's variables by contribution to the composite
-// (variance-weighted squared loading over the retained PCs). Returns keys, desc.
+// Rank a pillar result's variables by their weight in the pillar score (ties keep
+// sidebar order). Returns keys, desc.
 function radarImportance(R){
-  var keys=R.keys||[],pcs=R.pcs||[],nret=Math.max(1,R.nret||1);
-  return keys.map(function(k,j){
-    var s=0;
-    for(var t=0;t<nret&&t<pcs.length;t++){
-      var L=(pcs[t].loadings&&pcs[t].loadings[j]!=null)?pcs[t].loadings[j]:0;
-      var w=(pcs[t].pct!=null)?pcs[t].pct:0;
-      s+=L*L*w;
-    }
-    return {key:k,imp:s};
-  }).sort(function(a,b){return b.imp-a.imp;}).map(function(o){return o.key;});
+  var keys=R.keys||[],wts=R.weights||[];
+  return keys.map(function(k,j){return {key:k,imp:wts[j]||0,j:j};})
+    .sort(function(a,b){return (b.imp-a.imp)||(a.j-b.j);}).map(function(o){return o.key;});
 }
 // Build up to four spokes for a wedge. Exposure: the four heat modes (selected
-// one active). Sensitivity/Adaptive: top enabled variables by PCA loading
+// one active). Sensitivity/Adaptive: top enabled variables by score weight
 // (active), backfilled with greyed default variables to fill four.
 function radarSpokes(sec,fi){
   if(sec.pillar==='exposure'){
@@ -4998,7 +4994,7 @@ function _showLegendBody(){
   if(curLayer==="composite"){
     var cmx=results&&results.compMax;
     var cstops=pal('CR').map(function(c){return"rgb("+c.join(",")+")"}).join(",");
-    el.innerHTML='<div style="font-weight:600;margin-bottom:2px">Composite Risk'+ic(_compositeInfo('Mean of the three pillar scores: Heat Exposure, Population Sensitivity, and low Adaptive Capacity. Heat Exposure is the heat mode you selected; Sensitivity and Adaptive Capacity are PCA-weighted composites of the variables you turned on. Each is percentile-ranked across San Diego County tracts. Higher = greater overall heat risk.'))+'</div>'+
+    el.innerHTML='<div style="font-weight:600;margin-bottom:2px">Composite Risk'+ic(_compositeInfo('Mean of the three pillar scores: Heat Exposure, Population Sensitivity, and low Adaptive Capacity. Heat Exposure is the heat mode you selected; Sensitivity and Adaptive Capacity average the variables you turned on, each sidebar group counting once. Each is percentile-ranked across San Diego County tracts. Higher = greater overall heat risk.'))+'</div>'+
       '<div class="grad" style="background:linear-gradient(to right,'+cstops+')"></div>'+
       (cmx?'<div class="labels"><span>0</span><span>'+Math.round(cmx)+'</span></div>'+
         '<div style="font-size:10px;color:#555;margin-top:3px;line-height:1.35">Degree-days \u00d7 Vulnerability, not a '+
@@ -5245,7 +5241,7 @@ function showResults(){
         (r.label||"heat mode")+'</div>';
     else if(r)
       html+='<div class="res-row"><b style="color:'+pm.color+'">'+pm.label+'</b>: '+
-        r.totvar+'% var ('+r.nret+' PC'+(r.nret>1?'s':'')+')</div>';
+        r.keys.length+' variable'+(r.keys.length>1?'s':'')+' in '+r.groups+' group'+(r.groups>1?'s':'')+'</div>';
     else html+='<div class="res-row res-empty">'+pm.label+': no variables</div>';
   });
   el.innerHTML=html;
@@ -8170,8 +8166,8 @@ var _DICT_DERIVED={
     units:'percentile within San Diego County (0-100)',
     higher_value_means:'higher value = HIGHER heat risk',
     source:'Computed by this tool',source_url:_SRC_SELF,
-    notes:'Variance-weighted blend of the retained principal components (eigenvalue > 1) '+
-          'of the sensitivity variables in the build, re-ranked to 0-100.'},
+    notes:'Average of the sensitivity variables in the build (z-scored, pointed toward risk), '+
+          'each sidebar group counting once, re-ranked to 0-100.'},
   adaptive_score:{label:'Adaptive Capacity score',group:'Index output',
     units:'percentile within San Diego County (0-100)',
     higher_value_means:'higher value = MORE capacity = LOWER heat risk',
@@ -8462,7 +8458,7 @@ var TOUR_STEPS=[
    prompt:"Toggle a variable, then Next."},
   {key:"build",target:'#compute-btn',side:"right",
    title:"4. Build the map",
-   body:"Combines your selections into one risk score per tract. Variables are z-scored, Sensitivity and Adaptive Capacity reduced by PCA, then ranked countywide.",
+   body:"Combines your selections into one risk score per tract. Variables are z-scored and averaged, each sidebar group counting once, then ranked countywide.",
    prompt:"Build the map, then Next."},
   {key:"layer",target:'#layer-select',side:"right",
    title:"5. Map layer",

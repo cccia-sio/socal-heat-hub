@@ -7,27 +7,25 @@ guide matches the tool it illustrates:
 
   - Heat Exposure   : the Daytime heat mode, scored as the mean of its
                       z-scored member layers, percentile-ranked (NOT PCA).
-  - Sensitivity     : PCA over the viewer's three default-on variables.
-  - Adaptive Cap.   : PCA over the viewer's three default-on variables.
+  - Sensitivity     : group-balanced average of the viewer's default-on variables.
+  - Adaptive Cap.   : group-balanced average of the viewer's default-on variables.
   - Composite       : (exposure + sensitivity + (100 - adaptive)) / 3,
                       percentile-ranked
   - Dominant driver : argmax(exposure, sensitivity, 100 - adaptive)
 
-The scoring functions below are direct ports of `exposureScore()`,
-`pillarPCA()` and `compute()` in `build_diy_pca_viewer.py`'s HTML_TEMPLATE,
+The scoring functions below are direct ports of `exposureScore()`, the score
+in `pillarPCA()` and `compute()` in `build_diy_pca_viewer.py`'s HTML_TEMPLATE,
 down to the sample-std z-scoring, the tie-averaged percentile ranks, and JS
 `Math.round` half-up semantics. Tract data comes from that script's
 `load_data()`, so both read the same CSVs.
 
-PC ORIENTATION
---------------
-Eigenvector signs are arbitrary, so any PC past the first can enter the
-variance-weighted blend with inverted risk polarity, cancelling risk instead of
-adding it. Both this script and `pillarPCA()` orient each retained PC to the
-pillar's risk reference before weighting. The viewer used to anchor only the
-finished blend, which made multi-PC pillars (sensitivity at the default
-selection) diverge from this figure; that was fixed in `pillarPCA()`. The run
-logs each pillar's PC count.
+PILLAR SCORES
+-------------
+Sensitivity and Adaptive Capacity z-score each selected variable, point it toward
+the pillar, average within each sidebar group, then average the groups. They
+used to be a variance-weighted blend of principal components anchored to a
+reference variable, which ran backwards on the default Sensitivity pair (see
+tests/test_pillar_scores.py). PCA now only feeds the viewer's pattern layers.
 
 Usage:
     python3 scripts/build_hero_figure.py
@@ -68,13 +66,9 @@ DEFAULT_ON = {
 }
 DEFAULT_MODE = "daytime"
 
-# Sign-reference variable per pillar (viewer's SREF). Missing from the enabled
-# set -> the template falls back to index 0; _pillar_pca does the same.
-SREF = {
-    "exposure": "mean_tmax",
-    "sensitivity": "bphigh_prev",
-    "adaptive": "income_pctile",
-}
+# Sidebar group and order of each variable (viewer: VM[].sub, VM order).
+_GROUP_OF = {v[0]: v[3] for v in VARIABLES}
+_SIDEBAR_ORDER = [v[0] for v in VARIABLES]
 
 # Viewer's "Days above a threshold" measure: San Diego thresholds (deg F) by CEC
 # building climate zone, for daily highs (Guirguis et al. 2018) and overnight lows
@@ -135,56 +129,6 @@ def polarity_map():
     }
 
 
-def jacobi_eigen(A):
-    """Port of jacobiEigen(): cyclic Jacobi rotation for symmetric matrices.
-
-    numpy's `eigh` would give the same eigenvalues, but eigenvector *sign* is
-    solver-specific and arbitrary. A pillar retaining more than one PC blends
-    raw (not yet sign-anchored) components, so a flipped PC2 silently rewrites
-    the score — measured at r=0.33 against the viewer before this port existed.
-    Mirroring the template's routine keeps the signs identical by construction.
-    """
-    A = np.asarray(A, float)
-    n = len(A)
-    if n == 0:
-        return np.array([]), np.zeros((0, 0))
-    if n == 1:
-        return np.array([A[0][0]]), np.ones((1, 1))
-
-    S = A.copy()
-    V = np.eye(n)
-    for _sweep in range(100):
-        off = sum(S[i][j] ** 2 for i in range(n) for j in range(i + 1, n))
-        if off < 1e-20:
-            break
-        for p in range(n - 1):
-            for q in range(p + 1, n):
-                if abs(S[p][q]) < 1e-15:
-                    continue
-                tau = (S[q][q] - S[p][p]) / (2 * S[p][q])
-                if abs(tau) > 1e15:
-                    t = 1 / (2 * tau)
-                else:
-                    t = (1 if tau >= 0 else -1) / (abs(tau) + np.sqrt(1 + tau * tau))
-                c = 1 / np.sqrt(1 + t * t)
-                s = t * c
-                Spq = S[p][q]
-                S[p][p] -= t * Spq
-                S[q][q] += t * Spq
-                S[p][q] = S[q][p] = 0.0
-                for r in range(n):
-                    if r in (p, q):
-                        continue
-                    rp, rq = S[r][p], S[r][q]
-                    S[r][p] = S[p][r] = c * rp - s * rq
-                    S[r][q] = S[q][r] = s * rp + c * rq
-                vp, vq = V[:, p].copy(), V[:, q].copy()
-                V[:, p] = c * vp - s * vq
-                V[:, q] = s * vp + c * vq
-
-    return np.diag(S).copy(), V
-
-
 def _interp_c(stops, t):
     """Port of interpC(): piecewise-linear over equally spaced RGB stops."""
     t = np.clip(np.asarray(t, float), 0.0, 1.0)
@@ -215,55 +159,25 @@ def exposure_score(df, mode_key=DEFAULT_MODE):
     return pct_rank(acc), label
 
 
-def pillar_pca(df, pid, keys):
-    """Port of pillarPCA(): z-score, polarity-align, PCA, variance-weight, rank."""
+def pillar_score(df, pid, keys):
+    """Port of pillarPCA()'s score: z-score, point toward the pillar, average within
+    each sidebar group, average the groups, rank. Sums in sidebar order, as the
+    viewer does, so floating-point ties match."""
     pol = polarity_map()
-    keys = [k for k in keys if k in df.columns]
+    keys = [k for k in _SIDEBAR_ORDER if k in keys and k in df.columns]
     if not keys:
         raise SystemExit(f"No usable variables for pillar '{pid}'")
-
-    X = np.column_stack([zscore(df[k].fillna(0).to_numpy(float)) for k in keys])
-
-    # Point every column the same way as its pillar's risk semantics, so a
-    # protective variable does not get inverted twice.
     pillar_higher_is_risk = pid in ("exposure", "sensitivity")
-    for j, k in enumerate(keys):
-        if pol[k] != pillar_higher_is_risk:
-            X[:, j] = -X[:, j]
-
-    if len(keys) == 1:
-        logger.info(f"  {pid.title()}: 1 variable ({keys[0]}) — no PCA")
-        return pct_rank(X[:, 0])
-
-    evals, evecs = jacobi_eigen(np.cov(X, rowvar=False, ddof=1))
-    order = np.argsort(evals)[::-1]
-    evals, evecs = evals[order], evecs[:, order]
-
-    vr = np.maximum(evals, 0) / np.maximum(evals, 0).sum()
-    nret = max(1, int((evals > 1).sum()))
-
-    scores = X @ evecs
-    ri = keys.index(SREF[pid]) if SREF[pid] in keys else 0
-    rc = X[:, ri]
-
-    # Orient EACH retained PC to the pillar's risk reference before weighting.
-    # Eigenvector signs are arbitrary, so an unanchored PC can enter the blend
-    # with inverted polarity and cancel risk instead of adding it. pillarPCA()
-    # in the viewer does the same, so the two agree.
-    for k in range(nret):
-        if np.corrcoef(rc, scores[:, k])[0, 1] < 0:
-            scores[:, k] = -scores[:, k]
-
-    weights = vr[:nret] / vr[:nret].sum()
-    w = (scores[:, :nret] * weights).sum(axis=1)
-    if np.corrcoef(rc, w)[0, 1] < 0:
-        w = -w
-
-    logger.info(
-        f"  {pid.title()}: {len(keys)} variables, {nret} PC(s) retained, "
-        f"{vr[:nret].sum() * 100:.1f}% variance, sign-anchored to {keys[ri]}"
-    )
-    return pct_rank(w)
+    groups = {}
+    for k in keys:
+        groups.setdefault(_GROUP_OF[k], []).append(k)
+    weight = {k: 1.0 / (len(groups) * len(g)) for g in groups.values() for k in g}
+    score = np.zeros(len(df))
+    for k in keys:
+        z = zscore(df[k].fillna(0).to_numpy(float))
+        score = score + weight[k] * (z if pol[k] == pillar_higher_is_risk else -z)
+    logger.info(f"  {pid.title()}: {len(keys)} variables in {len(groups)} groups")
+    return pct_rank(score)
 
 
 def build_composite(tracts):
@@ -274,8 +188,8 @@ def build_composite(tracts):
             logger.warning(f"  {pid}: missing default variable(s) {missing} — skipped")
 
     exposure, mode_label = exposure_score(tracts)
-    sensitivity = pillar_pca(tracts, "sensitivity", DEFAULT_ON["sensitivity"])
-    adaptive = pillar_pca(tracts, "adaptive", DEFAULT_ON["adaptive"])
+    sensitivity = pillar_score(tracts, "sensitivity", DEFAULT_ON["sensitivity"])
+    adaptive = pillar_score(tracts, "adaptive", DEFAULT_ON["adaptive"])
 
     out = tracts[["GEOID", "geometry"]].copy()
     out["exposure_score"] = exposure

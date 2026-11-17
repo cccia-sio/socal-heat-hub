@@ -200,13 +200,18 @@ def test_compare_modal_pillar_scores_show_the_capacity_gap(js_code):
 
 
 def test_compute_inverts_adaptive_into_the_composite(js_code):
-    """The premise the two cards above rely on: adaptive enters the composite inverted."""
-    compute = js_code("compute")
-    assert re.search(r'if\s*\(\s*pid\s*===\s*"adaptive"\s*\)\s*s\s*=\s*100\s*-\s*s', compute), (
-        "compute() no longer inverts the adaptive pillar when averaging the composite. "
-        "If adaptive is now stored risk-side instead, every 100-_adaptive flip in the "
-        "drawer, the PDF and the rose plot is wrong and must be removed together."
-    )
+    """The premise the two cards above rely on: adaptive enters the composite inverted.
+
+    compute() hands the pillars to combinePillars(); both of its formulas (Average
+    and the Advanced Settings Exposure x Vulnerability) must flip adaptive.
+    """
+    src = js_code("combinePillars").replace(" ", "")
+    for acc in ("sum", "v"):
+        assert f"{acc}+=100-A[i]" in src, (
+            f"combinePillars() no longer inverts the adaptive pillar ({acc}+=100-A[i]). "
+            "If adaptive is now stored risk-side instead, every 100-_adaptive flip in "
+            "the drawer, the PDF and the rose plot is wrong and must be removed together."
+        )
 
 
 # ------------------------------------------------- card accents = pillar hues

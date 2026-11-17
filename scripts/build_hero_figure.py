@@ -76,6 +76,16 @@ SREF = {
     "adaptive": "income_pctile",
 }
 
+# Viewer's "Days above a threshold" measure: San Diego thresholds (deg F) by CEC
+# building climate zone, for daily highs (Guirguis et al. 2018) and overnight lows
+# (McElroy et al. 2020). Keep in step with COUNT_MODES in build_diy_pca_viewer.py.
+COUNT_ZONE_TH_F = {
+    "daytime": {7: 73, 10: 79, 14: 90, 15: 90},
+    "nighttime": {7: 65.8, 10: 63.5, 14: 60.1, 15: 60.1},
+}
+# Days per season, for the Degree-days x Vulnerability combine (viewer: COUNTS.season_days).
+COUNT_SEASON_DAYS = {"mayoct": 184, "novapr": 181, "year": 365}  # summer, winter, all year
+
 # Viewer palettes (default, non-colorblind): DRGB for the driver layer, CR for
 # the composite ramp. Keep in step with build_diy_pca_viewer.py.
 DRGB = {
@@ -273,13 +283,75 @@ def build_composite(tracts):
     out["adaptive_score"] = adaptive
     out["adaptive_deficit"] = 100.0 - adaptive
     # Mean of the pillar percentiles, ranked again so the composite is one too.
-    out["composite_risk"] = pct_rank((exposure + sensitivity + (100.0 - adaptive)) / 3.0)
+    out["composite_risk"] = combine_composite(exposure, sensitivity, adaptive)
 
     e, s, a = exposure, sensitivity, 100.0 - adaptive
     out["driver"] = np.where(
         (e >= s) & (e >= a), "exposure", np.where(s >= a, "sensitivity", "adaptive")
     )
     return out, mode_label
+
+
+def combine_composite(exposure, sensitivity, adaptive, how="average", degree_days=None, season="mayoct"):
+    """Port of combinePillars() (all three pillars present).
+
+    how: "average" (the default view, used by the hero figure), "product"
+    (exposure x vulnerability) or "raw" (degree-days x vulnerability, not
+    ranked; needs `degree_days`, the scenario-adjusted degree-days per `season`
+    above the threshold, from degree_days_at()).
+    """
+    gap = 100.0 - adaptive
+    if how == "raw":
+        per_day = np.asarray(degree_days, float) / COUNT_SEASON_DAYS[season]
+        return _js_round(per_day * ((sensitivity + gap) / 2.0), 1)
+    if how == "average":
+        return pct_rank((exposure + sensitivity + gap) / 3.0)
+    if how == "product":
+        return pct_rank(exposure * ((sensitivity + gap) / 2.0))
+    raise ValueError(f"unknown combine formula {how!r}")
+
+
+def count_at(curves, thresholds_f, t0, warming_c=None):
+    """Port of _cntVals(): days (or nights) >= threshold, read off whole-degree curves.
+
+    curves: (n_tracts, n_degrees) counts per season at t0, t0+1, ... deg F.
+    thresholds_f: per-tract threshold (deg F). warming_c: per-tract delta (deg C;
+    tasmax for hot days, tasmin for warm nights); a warming of d counts
+    T - d*9/5 on today's curve.
+    """
+    curves = np.asarray(curves, float)
+    t = np.asarray(thresholds_f, float).copy()
+    if warming_c is not None:
+        t = t - np.asarray(warming_c, float) * 9 / 5
+    x = np.clip(t - t0, 0, curves.shape[1] - 1)
+    k = np.minimum(np.floor(x).astype(int), curves.shape[1] - 2)
+    f = x - k
+    rows = np.arange(len(curves))
+    return curves[rows, k] + (curves[rows, k + 1] - curves[rows, k]) * f
+
+
+def degree_days_at(curves, thresholds_f, t0, warming_c=None):
+    """Port of _cntVals(..., _cntDegDays): degree-days (or degree-nights) above the threshold.
+
+    The area under each count curve from the threshold up, linear between whole
+    degrees; days past the curve's last degree add only up to it. Arguments as
+    for count_at().
+    """
+    curves = np.asarray(curves, float)
+    t = np.asarray(thresholds_f, float).copy()
+    if warming_c is not None:
+        t = t - np.asarray(warming_c, float) * 9 / 5
+    n = curves.shape[1] - 1
+    x = t - t0
+    below = np.clip(-x, 0, None) * curves[:, 0]  # under t0 the curve is held at its first value
+    x = np.clip(x, 0, n)
+    step = (curves[:, :-1] + curves[:, 1:]) / 2  # area of each whole-degree step
+    from_deg = np.concatenate([np.cumsum(step[:, ::-1], axis=1)[:, ::-1], np.zeros((len(curves), 1))], axis=1)
+    k = np.minimum(np.floor(x).astype(int), n - 1)
+    f = x - k
+    rows = np.arange(len(curves))
+    at_t = curves[rows, k] + (curves[rows, k + 1] - curves[rows, k]) * f
+    return below + (1 - f) * (at_t + curves[rows, k + 1]) / 2 + from_deg[rows, k + 1]
 
 
 def driver_colors(composite):

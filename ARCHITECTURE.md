@@ -310,7 +310,9 @@ data/
 │   ├── processed/
 │   │   ├── extreme_heat/
 │   │   │   ├── tract_heat_risk_all.csv      ← mean_tmax, p85_tmax, p99_tmax, max_tmax
-│   │   │   └── tract_nighttime_heat.csv     ← mean_tmin_overnight, no_relief_fraction
+│   │   │   ├── tract_nighttime_heat.csv     ← mean_tmin_overnight, no_relief_fraction
+│   │   │   ├── tract_hot_days.csv           ← Hot days curves: {mayoct,year}_ge_{55..115} days ≥ T °F (copied from heat-risk-sd map_tract_heat_risk.py)
+│   │   │   └── tract_warm_nights.csv        ← Warm nights curves: {mayoct,year}_ge_{40..95} nights with overnight low ≥ T °F (copied from heat-risk-sd compute_nighttime_tract_metrics.py)
 │   │   └── landsat/
 │   │       ├── annual_lst_4326.png          ← turbo (built by build_lst_overlay.py)
 │   │       ├── annual_lst_4326_cb.png       ← viridis
@@ -340,7 +342,8 @@ data/
 │   ├── sandag_landuse.pmtiles               ← [tracked, deployed] SANDAG land-use vector tiles
 │   ├── Land_Use_2023_20260313.csv           ← reference data, not currently merged
 │   ├── tract_exploration.csv                ← pct_green
-│   └── context_layers_tract.csv             ← unsheltered_n, empower_*, psps_* (display-only Data Layers). Built by build_context_layers.py
+│   ├── context_layers_tract.csv             ← unsheltered_n, empower_*, psps_* (display-only Data Layers). Built by build_context_layers.py
+│   └── cec_zone_tract.csv                   ← CEC building climate zone per tract (day and night zone thresholds). Built by build_cec_zone_tract_xwalk.py
 │
 └── cool_zones/
     └── coolzone_sites.csv                   ← County-designated Cool Zone sites (COOLZONES overlay); `source` = provenance, `geocode_source` = where the coordinates came from. Built by build_coolzones.py

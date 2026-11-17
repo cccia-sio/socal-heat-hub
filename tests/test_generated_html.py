@@ -20,6 +20,7 @@ REQUIRED_DOM_IDS = [
     "controls",
     "legend",
     "compute-btn",
+    "advanced-bar",
     "layer-select",
     "layer-buttons",
     "welcome-modal",
@@ -195,3 +196,38 @@ def test_one_citation_everywhere(viewer_html_text, js_fn):
     for fn in ("_heroPdf", "_heroPdfTwoPanel", "_tractPdfBuild"):
         assert "EXPORT_META.citation" in js_fn(fn), f"{fn}() PDF footer carries no citation"
     assert "man.citation" in js_fn("_dictionaryToCSV"), "data dictionary header carries no citation"
+
+
+# ── Median-filled values ────────────────────────────────────────────────────
+# load_data() fills a variable a source left blank for a tract with the county
+# median, so the tract can still be scored. Those medians used to read as the
+# tract's own data in the detail panel and the download.
+
+
+def _decode_var(viewer_html_text, name):
+    m = re.search(rf"\bvar {name}\s*=\s*", viewer_html_text)
+    return json.JSONDecoder().raw_decode(viewer_html_text, m.end())[0]
+
+
+def test_every_tract_records_its_median_filled_variables(viewer_html_text):
+    props = [f["properties"] for f in _decode_var(viewer_html_text, "GJ")["features"]]
+    keys = {v["key"] for v in _decode_var(viewer_html_text, "VM")}
+    assert all("_imputed" in p for p in props), (
+        "Some tracts lack the _imputed list load_data() records before the median fill."
+    )
+    named = {k for p in props for k in p["_imputed"].split(";") if k}
+    assert named, "No tract lists a median-filled variable, but several sources leave tracts blank."
+    assert named <= keys, f"_imputed names keys that aren't variables: {sorted(named - keys)}"
+
+
+def test_detail_panel_and_download_flag_median_filled_values(viewer_html_text, js_code):
+    assert "_isImputed(" in js_code("openDetailDrawer"), (
+        "The detail panel shows a median-filled value as if it were the tract's data."
+    )
+    assert "imputed_vars" in js_code("_exportColumnSpec"), (
+        "The download doesn't say which values are county medians."
+    )
+    assert "imputed_vars" in js_code("_rowValueFor")
+    assert re.search(r"\bimputed_vars:\{label:", viewer_html_text), (
+        "The data dictionary doesn't describe the imputed_vars column."
+    )

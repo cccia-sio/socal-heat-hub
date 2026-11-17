@@ -74,6 +74,9 @@ DELTA_VAR_MAP = {
     # HRRR-derived WBGT — tasmax delta as first-order proxy
     # (true WBGT delta would need future RH/wind/solar, not in LOCA2)
     "p85_wbgt": "tasmax", "p99_wbgt": "tasmax",
+    # Hot days / warm nights — not additive: the JS shifts the threshold down by
+    # the delta and reads the tract's count curve there (getDeltaArr special case)
+    "hot_days": "tasmax", "warm_nights": "tasmin",
 }
 
 # Variable definitions: (column_key, human_label, pillar, subsection)
@@ -84,6 +87,7 @@ VARIABLES = [
     ("p85_tmax", "85th Percentile Daily Maximum Temperature", "exposure", "Heat"),
     ("p99_tmax", "99th Percentile Daily Maximum Temperature", "exposure", "Heat"),
     ("max_tmax", "Annual Maximum Temperature", "exposure", "Heat"),
+    ("hot_days", "Hot Days per Year", "exposure", "Heat"),
     # ("extreme_day_fraction", "Extreme Heat Day Fraction", "exposure", "Heat"),
     #   Removed pending decision on canonical definition (ETCCDI TX90p vs current
     #   custom DOY-95 / zone-OR rule). Data still computed upstream — re-enable
@@ -95,6 +99,7 @@ VARIABLES = [
     ("mean_tmin_overnight", "Mean Overnight Minimum Temperature", "exposure", "Nighttime Heat"),
     ("p90_tmin_overnight", "90th Percentile Overnight Minimum Temperature", "exposure", "Nighttime Heat"),
     ("no_relief_fraction", "No-Relief Night Fraction", "exposure", "Nighttime Heat"),
+    ("warm_nights", "Warm Nights per Year", "exposure", "Nighttime Heat"),
     # NOTE: Raw humidity (mean_rh_hrrr, mean_rh_hot_hours, p95_dewpoint) is
     # intentionally NOT exposed as exposure variables. Humidity is a hazard
     # *modifier*, already integrated into WBGT (which is the "Humid heat" mode);
@@ -211,6 +216,35 @@ HEAT_MODES = [
 ]
 DEFAULT_HEAT_MODE = "daytime"
 
+# ── Days above a threshold (Advanced Settings: "Measure heat as") ─────────
+# Daytime and Nighttime heat can be measured as days (nights) per season at or
+# above a threshold instead of temperature levels. Per-tract curves of the count
+# at every whole deg F, t0..t1, from heat-risk-sd (station IDW, 40% weight cap):
+# hot days from analyze_extreme_heat.py + map_tract_heat_risk.py, warm nights
+# from compute_nighttime_tract_metrics.py. The viewer applies any threshold, and
+# under a scenario lowers it by the tract's `delta`. Zones 14 and 15 are both
+# the papers' Desert region. Zone thresholds mirrored in build_hero_figure.py.
+CEC_ZONE_PATH = ROOT / "data/context/cec_zone_tract.csv"  # build_cec_zone_tract_xwalk.py
+_EXTREME_HEAT = ROOT / "data/exposure/processed/extreme_heat"
+# Season -> days in it (the curves are counts per season at or above each threshold).
+COUNT_SEASONS = {"mayoct": 184, "novapr": 181, "year": 365}  # summer, winter, all year
+COUNT_ZONE_NAME = {7: "coastal", 10: "inland", 14: "desert", 15: "desert"}
+COUNT_MODES = {
+    # Daily highs (deg F) at which heat-illness hospitalizations rose significantly
+    # in San Diego County, by CEC climate zone: Guirguis et al. 2018, GeoHealth,
+    # doi:10.1029/2017GH000127 (May-Oct 1999-2013).
+    "daytime": {"var": "hot_days", "path": _EXTREME_HEAT / "tract_hot_days.csv",
+                "t0": 55, "t1": 115, "delta": "tasmax",
+                "zone_th": {7: 73, 10: 79, 14: 90, 15: 90}},
+    # Each zone's 90th-percentile warm-season daily low, used to define nighttime
+    # heat events tested against heat-illness hospitalizations in San Diego County:
+    # McElroy et al. 2020, Sci. Total Environ. 721:137678,
+    # doi:10.1016/j.scitotenv.2020.137678, Table 1 (18.8 / 17.5 / 15.6 C).
+    "nighttime": {"var": "warm_nights", "path": _EXTREME_HEAT / "tract_warm_nights.csv",
+                  "t0": 40, "t1": 95, "delta": "tasmin",
+                  "zone_th": {7: 65.8, 10: 63.5, 14: 60.1, 15: 60.1}},
+}
+
 # ── Source URLs per variable ─────────────────────────────────────────────
 _SRC_MESOWEST = "https://synopticdata.com/"
 _SRC_PLACES = "https://www.cdc.gov/places/index.html"
@@ -234,6 +268,7 @@ VAR_SOURCES = {
     # Exposure — MesoWest/Synoptic + CIMIS
     "mean_tmax": _SRC_MESOWEST, "p85_tmax": _SRC_MESOWEST,
     "p99_tmax": _SRC_MESOWEST, "max_tmax": _SRC_MESOWEST,
+    "hot_days": _SRC_MESOWEST, "warm_nights": _SRC_MESOWEST,
     "extreme_day_fraction": _SRC_MESOWEST,
     "mean_tmin_overnight": _SRC_MESOWEST, "p90_tmin_overnight": _SRC_MESOWEST,
     "no_relief_fraction": _SRC_MESOWEST,
@@ -328,6 +363,8 @@ _UNITS_EXPLICIT = {
     "mean_tmin_overnight": _U_C, "p90_tmin_overnight": _U_C,
     "p95_dewpoint": _U_C,
     "no_relief_fraction": "fraction of May-Oct nights above 20 C (0-1)",
+    "hot_days": "days per year with a daily high at or above the threshold (threshold and season in the file header)",
+    "warm_nights": "nights per year with an overnight low at or above the threshold (threshold and season in the file header)",
     "ac_prob": "share of homes with air conditioning (0-1)",
     "ac_prob_romitti": "share of homes with air conditioning (0-1)",
     "energy_burden": "percent of household income spent on energy",
@@ -584,6 +621,18 @@ def load_data():
         ctx["GEOID"] = ctx["geoid"].astype(str).str.zfill(11)
         tracts = _safe_merge(tracts, ctx, ["pct_green"])
 
+    # ── Exposure — hot days / warm nights (default: May-Oct, zone threshold) ──
+    for mk, cfg in COUNT_MODES.items():
+        cv = _count_curves(mk)
+        if cv is None:
+            continue
+        deg = np.arange(cfg["t0"], cfg["t1"] + 1)
+        cur = cv[[f"mayoct_ge_{t}" for t in deg]].to_numpy(float)
+        th = cv["cec_zone"].map(cfg["zone_th"]).to_numpy(float)
+        cv = cv[["GEOID"]].copy()
+        cv[cfg["var"]] = [np.interp(t, deg, c) for t, c in zip(th, cur)]
+        tracts = _safe_merge(tracts, cv, [cfg["var"]])
+
     # ── Exploratory — UCLA Heat Maps excess-ER + CalHeatScore thresholds (ZIP→tract) ──
     # Display-only Data Layers (not PCA variables); built by
     # scripts/build_ucla_heat_tract_xwalk.py (centroid-in-polygon crosswalk).
@@ -607,6 +656,10 @@ def load_data():
     # ── Impute & simplify ──
     var_cols = [v[0] for v in VARIABLES]
     loaded = [c for c in var_cols if c in tracts.columns]
+    # Which variables each tract had no source value for, before the median fill,
+    # so the detail panel and the download can say a value is the county median.
+    miss = tracts[loaded].isna()
+    tracts["_imputed"] = [";".join(miss.columns[row]) for row in miss.to_numpy()]
     for col in loaded:
         tracts[col] = tracts[col].fillna(tracts[col].median()).round(2)
 
@@ -620,6 +673,7 @@ def load_data():
 
     # Exploratory display columns (Data Layers only, not PCA variables).
     extra += [c for c in ucla_cols + ctx_layer_cols if c in tracts.columns]
+    extra.append("_imputed")
 
     tracts = tracts.to_crs(epsg=4326)
     tracts["geometry"] = tracts.geometry.simplify(0.0003)
@@ -628,6 +682,58 @@ def load_data():
     tracts = tracts[keep]
     logger.info(f"Loaded {len(tracts)} tracts, {len(loaded)}/{len(var_cols)} variables")
     return tracts
+
+
+def _count_curves(mk):
+    """A count mode's tract curves joined to CEC climate zones, or None if either file is missing."""
+    cfg = COUNT_MODES[mk]
+    if not (cfg["path"].exists() and CEC_ZONE_PATH.exists()):
+        logger.warning(f"No {cfg['var']} curves or CEC zones — {mk} can't be measured in days")
+        return None
+    cv = pd.read_csv(cfg["path"], dtype={"GEOID": str})
+    zn = pd.read_csv(CEC_ZONE_PATH, dtype={"GEOID": str})
+    for df in (cv, zn):
+        df["GEOID"] = df["GEOID"].str.zfill(11)
+    cv = cv.merge(zn, on="GEOID", how="inner")
+    unknown = set(cv["cec_zone"]) - set(cfg["zone_th"])
+    if unknown:
+        raise ValueError(f"CEC zones with no {mk} threshold: {sorted(unknown)}")
+    return cv
+
+
+def counts_blob(tracts):
+    """COUNTS for the viewer: zones, and per count mode its thresholds and per-tract curves by GEOID."""
+    geoids = set(tracts["GEOID"])
+    modes, zones = {}, {}
+    for mk, cfg in COUNT_MODES.items():
+        cv = _count_curves(mk)
+        if cv is None or cfg["var"] not in tracts.columns:
+            continue
+        cv = cv[cv["GEOID"].isin(geoids)]
+        deg = range(cfg["t0"], cfg["t1"] + 1)
+
+        def curve(row, season):
+            vals = [round(float(row[f"{season}_ge_{t}"]), 1) for t in deg]
+            return [int(v) if v == int(v) else v for v in vals]
+
+        modes[mk] = {
+            "var": cfg["var"], "t0": cfg["t0"], "t1": cfg["t1"], "delta": cfg["delta"],
+            "zone_th": {str(k): v for k, v in cfg["zone_th"].items()},
+            "tracts": {r["GEOID"]: {s: curve(r, s) for s in COUNT_SEASONS} for _, r in cv.iterrows()},
+        }
+        zones.update({r["GEOID"]: int(r["cec_zone"]) for _, r in cv.iterrows()})
+        missing = len(tracts) - len(modes[mk]["tracts"])
+        if missing:
+            logger.warning(f"{missing} tracts have no {cfg['var']} curve")
+    if not modes:
+        return "null"
+    blob = {
+        "season_days": COUNT_SEASONS,
+        "zone_name": {str(k): v for k, v in COUNT_ZONE_NAME.items()},
+        "zone": zones,
+        "modes": modes,
+    }
+    return json.dumps(blob, ensure_ascii=True, separators=(",", ":"))
 
 
 def compute_tract_deltas(tracts):
@@ -946,6 +1052,7 @@ def main():
     html = html.replace("__IMPERVIOUS_PLACEHOLDER__", _script_safe(overlay_meta["impervious"]))
     html = html.replace("__CANOPY_PLACEHOLDER__", _script_safe(overlay_meta["canopy"]))
     html = html.replace("__POLARITY_PLACEHOLDER__", _script_safe(polarity_str))
+    html = html.replace("__COUNTS_PLACEHOLDER__", _script_safe(counts_blob(tracts)))
 
     OUTPUT_PATH.write_text(html)
     size_kb = len(html) // 1024
@@ -1016,6 +1123,37 @@ h1{font-size:17px;font-weight:700;letter-spacing:-0.3px}
 .scenario-info{font-size:10px;color:#888;margin-top:8px;font-style:italic;min-height:14px}
 .fixed-tag{font-size:9px;color:#999;font-style:italic;margin-left:auto;white-space:nowrap}
 
+/* Advanced Settings: how the pillars combine (sits just above Build) */
+#advanced-bar{margin:4px 0 0;padding:10px 0 0;border-top:1px solid #e0e0e0}
+#advanced-bar>summary{font-size:11px;font-weight:700;text-transform:uppercase;
+  letter-spacing:0.5px;color:#666;cursor:pointer;user-select:none;list-style:none;
+  display:flex;align-items:center;gap:6px}
+#advanced-bar>summary::-webkit-details-marker{display:none}
+#advanced-bar>summary::before{content:"\\25B6";font-size:8px;display:inline-block;
+  transition:transform 0.15s;color:#999}
+#advanced-bar[open]>summary::before{transform:rotate(90deg)}
+.adv-body{margin-top:6px}
+.adv-lbl{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;
+  color:#888;margin:6px 0 2px 2px}
+.adv-row{display:flex;align-items:center;gap:2px;padding:2px 0 2px 4px}
+.adv-row label{display:flex;align-items:center;gap:7px;font-size:12px;color:#444;
+  cursor:pointer;user-select:none}
+.adv-row input[type=radio]{width:13px;height:13px;margin:0;accent-color:#2563eb;cursor:pointer}
+.adv-row.on .adv-name{font-weight:600}
+.adv-row.disabled label{color:#aaa;cursor:not-allowed}
+.adv-sub{font-size:10px;color:#999}
+.adv-row:not(.disabled) .adv-need{display:none}
+#advanced-bar .info-pop{width:250px}
+/* Equations in info bubbles (built by _combineEq) */
+.info-eq{display:block;margin:1px 0 7px;padding:5px 8px;border-radius:4px;
+  background:rgba(255,255,255,0.08);font-family:'Times New Roman',Times,serif;
+  font-variant-numeric:lining-nums;font-size:13px;line-height:1.7;white-space:nowrap}
+.info-eq>span{display:block}
+.frac{display:inline-flex;flex-direction:column;align-items:center;
+  vertical-align:middle;margin:0 2px;line-height:1.3}
+.frac>span:first-child{border-bottom:1px solid currentColor;padding:0 2px}
+.info-key{display:block;margin-top:6px;font-size:10px;color:#cbd5e1;font-variant-numeric:lining-nums}
+
 .pillar-section{margin-bottom:14px}
 .pillar-hdr{font-size:12px;font-weight:700;text-transform:uppercase;
   letter-spacing:0.5px;padding:6px 0 4px;margin-bottom:2px;border-bottom:2px solid;
@@ -1050,6 +1188,19 @@ details.subsec[open] summary::before{transform:rotate(90deg)}
 .mode-row.on .mode-name{font-weight:600}
 .mode-meta{font-size:10px;color:#aaa;cursor:help;
   text-decoration:underline dotted #ccc;text-underline-offset:2px}
+/* Days-above-a-threshold controls (season + threshold), in Advanced Settings */
+.cnt-opts{margin:0 0 4px 20px}
+.cnt-sub{font-size:11px;font-weight:600;color:#666;margin:5px 0 1px 4px}
+.cnt-line{display:flex;gap:14px;padding-left:4px}
+.cnt-row{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:#444;cursor:pointer;user-select:none;padding:2px 0 2px 4px}
+.cnt-line .cnt-row{padding-left:0}
+.cnt-row input[type=radio]{width:13px;height:13px;margin:0;accent-color:#2563eb;cursor:pointer}
+.cnt-fixed{display:none;margin:2px 0 2px 24px}
+.cnt-opts.fixed .cnt-fixed{display:block}
+.cnt-fixed input[type=range]{width:100%;accent-color:#2563eb;margin:2px 0}
+.cnt-chips{display:flex;gap:6px}
+.cnt-chips button{font-size:11px;padding:1px 8px;border:1px solid #cbd5e1;background:#fff;color:#1d4ed8;border-radius:999px;cursor:pointer}
+.cnt-chips button:hover{background:#eff6ff}
 
 #compute-btn{width:100%;padding:11px;margin:16px 0 12px;
   background:#2563eb;color:#fff;border:none;border-radius:10px;
@@ -1589,6 +1740,7 @@ body.cb-mode .cmp-row.cmp-lower  .cmp-val-raw{color:#0072b2}
 .dt-var-pct{font-size:9.5px;color:#9ca3af;margin-top:2px;text-align:right;
   font-variant-numeric:tabular-nums}
 .dt-na{color:#bbb;font-style:italic;font-weight:400}
+.dt-var-imp{font-size:9.5px;color:#b45309;margin-top:2px}
 .dt-hint{background:#fffbeb;color:#92400e;padding:10px 12px;border-radius:6px;
   font-size:11.5px;line-height:1.45}
 .popup-more-btn{display:inline-block;margin-top:6px;margin-left:6px;
@@ -1839,6 +1991,15 @@ body.cb-mode .cmp-row.cmp-lower  .cmp-val-raw{color:#0072b2}
   <div class="subtitle">Toggle variables on/off within each pillar, then
     click <b>Build Composite Risk Map</b>.</div>
   <div id="controls"></div>
+  <details id="advanced-bar">
+    <summary>Advanced Settings</summary>
+    <div class="adv-body">
+      <div class="adv-lbl">Measure heat as</div>
+      <div id="adv-measure"></div>
+      <div class="adv-lbl">Combine pillars</div>
+      <div id="adv-combine"></div>
+    </div>
+  </details>
   <button id="compute-btn" onclick="compute()">Build Composite Risk Map</button>
   <div id="results"></div>
   <div id="layer-select">
@@ -2284,6 +2445,7 @@ var DS_DENS    = __DS_DENS_PLACEHOLDER__;    // base64 PNG: R=log-scaled populat
 var IMPERVIOUS = __IMPERVIOUS_PLACEHOLDER__; // impervious surface overlay meta or null
 var CANOPY     = __CANOPY_PLACEHOLDER__;     // tree canopy overlay meta or null
 var POLARITY = __POLARITY_PLACEHOLDER__;     // {varKey: true if higher=worse(red)}
+var COUNTS = __COUNTS_PLACEHOLDER__;       // {season_days,zone_name,zone:{GEOID:z},modes:{daytime|nighttime:{var,t0,t1,delta,zone_th,tracts:{GEOID:{mayoct:[..],year:[..]}}}}}
 var HEAT_MODES = __HEATMODES_PLACEHOLDER__;  // [{key,label,layers:[...],desc}] — exposure is single-select, not PCA
 
 var PMETA = {
@@ -2332,6 +2494,240 @@ var DEFAULT_ON = {
 };
 VM.forEach(function(v){ enabled[v.key] = (v.pillar!=="exposure") && !!DEFAULT_ON[v.key]; });
 
+// Advanced Settings: how the pillars combine into the composite. E, S, A are the
+// pillar percentiles; both formulas are percentile-ranked again across the county.
+//   average   (default) mean(E, S, 100 - A).
+//   product   E x V, where vulnerability V = mean(S, 100 - A).
+// Mirrored in build_hero_figure.py (combine_composite); change both.
+function _frac(n,d){return '<span class="frac"><span>'+n+'</span><span>'+d+'</span></span>';}
+var _EQ_GAP='(100 &minus; <i>A</i>)';
+var _EQ_V='<i>V</i> = '+_frac('<i>S</i> + '+_EQ_GAP,'2');
+var _EQ_KEY='<i>E</i>, <i>S</i>, <i>A</i>: pillar percentiles (0&ndash;100). rank: percentile rank across county tracts.';
+var COMBINE_MODES = {
+  average:{label:"Average",
+    eq:['Risk = rank['+_frac('<i>E</i> + <i>S</i> + '+_EQ_GAP,'3')+']'],
+    info:'Equal weights. A high pillar can offset a low one.',
+    formula:'average: percentile rank of mean(exposure, sensitivity, 100 - adaptive)'},
+  product:{label:"Exposure \\u00d7 Vulnerability",
+    eq:[_EQ_V,'Risk = rank[ <i>E</i> &times; <i>V</i> ]'],
+    info:'Exposure carries about half the weight. <i>E</i> is a rank: low means cooler than most tracts, not no heat.',
+    formula:'exposure x vulnerability: percentile rank of exposure x mean(sensitivity, 100 - adaptive)'},
+  raw:{label:"Degree-days \\u00d7 Vulnerability",
+    eq:[_EQ_V,'Risk = '+_frac('<i>H</i>','<i>L</i>')+' &times; <i>V</i>'],
+    info:'<i>H</i>: degree-days over the threshold (each day adds how far it went over). <i>L</i>: days in '+
+      'the season. Not ranked, so it rises when a scenario warms. Needs Days above a threshold.',
+    formula:'degree-days x vulnerability: (degree-days above the threshold / days in season) x mean(sensitivity, 100 - adaptive), not ranked'}
+};
+var combineMode = "average";
+
+// Days above a threshold (Advanced Settings: "Measure heat as"). Daytime and
+// Nighttime heat can be measured as days (nights) per season at or above a
+// threshold instead of temperature levels, read off each tract's count curve
+// (COUNTS, 1 deg F steps). The threshold is San Diego's health threshold for the
+// tract's climate zone, or one fixed temperature. `cntSet` is the panel's choice
+// per mode; pr[var] holds the present-day counts for `_cntMatSet`, which follows
+// the panel.
+var CNT_UI={
+  daytime:{Noun:'Hot days',noun:'days',what:'a daily high',sym:'<i>T</i><sub>max</sub>',
+    data:'station daily highs (2013-2026)',src:'Guirguis et al. 2018',tmin:65,tmax:105,
+    presets:[{t:80,tip:'Cal/OSHA outdoor heat-illness rule threshold; also the CalHeatScore floor'},
+             {t:95,tip:'Cal/OSHA high-heat procedures threshold'}],
+    zoneInfo:'Daily highs at which heat-illness hospitalizations rose in San Diego County (Guirguis et al. 2018).',
+    fixedInfo:'80&deg;F: Cal/OSHA outdoor heat rule. 95&deg;F: Cal/OSHA high-heat procedures.'},
+  nighttime:{Noun:'Warm nights',noun:'nights',what:'an overnight low',sym:'<i>T</i><sub>min</sub>',
+    data:'station overnight lows (2013-2026)',src:'McElroy et al. 2020',tmin:55,tmax:80,
+    presets:[{t:68,tip:'20 \\u00b0C: the WMO tropical-night index, and the No-Relief Night Fraction threshold'}],
+    zoneInfo:'Each zone&rsquo;s 90th-percentile warm-season low, used to define night heat events in San Diego '+
+      'County (McElroy et al. 2020).',
+    fixedInfo:'68&deg;F (20&deg;C): WMO tropical-night threshold.'}
+};
+var heatMeasure="levels";   // "levels" (relative temperature: the mode's layers, ranked) or "days"
+var cntSet={daytime:{season:"mayoct",mode:"zone",temp:80},nighttime:{season:"mayoct",mode:"zone",temp:68}};
+var _cntMatSet={};          // per mode: the setting pr[var] was written for
+var _cntDeltaCache={};
+var _CD=null;               // per mode {mayoct|novapr|year:[curve per feature]}; _CD.z: CEC zone per feature
+// Season keys (as in COUNTS.season_days) -> panel label, and months for text.
+var CNT_SEASONS={mayoct:{label:'Summer',text:'summer (May\\u2013Oct)',def:'May-October'},
+                 novapr:{label:'Winter',text:'winter (Nov\\u2013Apr)',def:'November-April'},
+                 year:{label:'All year',text:'all year',def:'all year'}};
+var _CNT_BY_VAR={};         // count variable -> its heat mode
+if(COUNTS){
+  _CD={z:GJ.features.map(function(f){var z=COUNTS.zone[f.properties.GEOID];return z==null?null:z;})};
+  Object.keys(COUNTS.modes).forEach(function(mk){
+    var cm=COUNTS.modes[mk],c={},ss=Object.keys(COUNTS.season_days);
+    ss.forEach(function(sk){c[sk]=[];});
+    GJ.features.forEach(function(f){
+      var t=cm.tracts[f.properties.GEOID];ss.forEach(function(sk){c[sk].push(t?t[sk]:null);});});
+    _CD[mk]=c;_CNT_BY_VAR[cm.var]=mk;
+  });
+}
+function _cntOk(mk){return !!(_CD&&_CD[mk]&&CNT_UI[mk]);}
+function _cntKey(h){return h?h.season+'|'+(h.mode==="zone"?"zone":h.temp):'levels';}
+function _cntSeasonLabel(h){return CNT_SEASONS[h.season].text;}
+function _cntThrText(h){return h.mode==="zone"?'above local health threshold':'\\u2265 '+h.temp+'\\u00b0F';}
+function _cntLabel(mk,h){return CNT_UI[mk].Noun+' per year, '+_cntThrText(h)+' ('+_cntSeasonLabel(h)+')';}
+// Short count + threshold + season, for the Heat Exposure label of a build.
+function _cntShort(mk,h){return CNT_UI[mk].noun+' '+_cntThrText(h)+', '+_cntSeasonLabel(h);}
+// Plain-text definition for exports and PDFs.
+function _cntDefinition(mk,h){
+  var zt=COUNTS.modes[mk].zone_th;
+  var thr=h.mode==="zone"
+    ?'the San Diego threshold for the tract\\u2019s climate zone ('+zt['7']+' F coastal, '+zt['10']+' F inland, '+
+      zt['14']+' F desert; '+CNT_UI[mk].src+')'
+    :h.temp+' F';
+  return CNT_UI[mk].noun+' per year with '+CNT_UI[mk].what+' at or above '+thr+', '+CNT_SEASONS[h.season].def;
+}
+// The panel's count setting for the selected mode, or null when measuring levels.
+function _cntPanel(){
+  if(heatMeasure!=="days"||!_cntOk(heatMode))return null;
+  var h=cntSet[heatMode];return {season:h.season,mode:h.mode,temp:h.temp};
+}
+// Threshold (deg F) for feature i.
+function _cntThreshold(mk,h,i){
+  if(h.mode!=="zone")return h.temp;
+  var z=_CD.z[i];return z==null?null:COUNTS.modes[mk].zone_th[String(z)];
+}
+// Linear interpolation on a curve sampled at whole degrees from t0.
+function _cntInterp(mk,c,t){
+  var x=t-COUNTS.modes[mk].t0,n=c.length-1;
+  if(x<=0)return c[0];
+  if(x>=n)return c[n];
+  var k=Math.floor(x),f=x-k;
+  return c[k]+(c[k+1]-c[k])*f;
+}
+// Degree-days (degree-nights) per season above t (deg F): the area under the
+// count curve from t up, since a day that reaches T is counted at every degree
+// from t to T. Linear between whole degrees, as in _cntInterp; days past t1 add
+// only up to t1. Mirrored in build_hero_figure.py (degree_days_at).
+function _cntDegDays(mk,c,t){
+  var x=t-COUNTS.modes[mk].t0,n=c.length-1,s=0,j;
+  if(x<0){s=-x*c[0];x=0;}
+  if(x>=n)return s;
+  var k=Math.floor(x),f=x-k;
+  s+=(1-f)*(c[k]+(c[k+1]-c[k])*f+c[k+1])/2;
+  for(j=k+1;j<n;j++)s+=(c[j]+c[j+1])/2;
+  return s;
+}
+function _cntDelta(mk){
+  if(curScenario==='present'||!DELTAS||!curPeriod)return null;
+  var pp=DELTAS[curPeriod],ps=pp&&pp[curScenario];
+  return (ps&&ps[COUNTS.modes[mk].delta])||null;
+}
+// Counts per feature for mode `mk` and setting `h` under the current scenario: a
+// warming of d deg C makes counts >= T as common as counts >= T - d*9/5 are
+// today (the whole distribution shifts, as for the other temperature layers).
+// `read` swaps the count for another reading of the curve (_cntDegDays).
+function _cntVals(mk,h,read){
+  var N=GJ.features.length,out=new Array(N),d=_cntDelta(mk),cs=_CD[mk][h.season];
+  read=read||_cntInterp;
+  for(var i=0;i<N;i++){
+    var c=cs[i],t=c?_cntThreshold(mk,h,i):null;
+    if(t==null){out[i]=null;continue;}
+    if(d)t-=d[i]*9/5;
+    out[i]=read(mk,c,t);
+  }
+  return out;
+}
+// Write the present-day counts for `h` into pr[var] and refresh what was
+// derived from it at load.
+function _materializeCnt(mk,h){
+  if(!_cntOk(mk)||_cntKey(h)===_cntKey(_cntMatSet[mk]))return;
+  var sv=curScenario,sp=curPeriod,v,key=COUNTS.modes[mk].var;
+  curScenario='present';curPeriod='';
+  try{v=_cntVals(mk,h);}finally{curScenario=sv;curPeriod=sp;}
+  var feats=GJ.features,mn=Infinity,mx=-Infinity;
+  for(var i=0;i<feats.length;i++){
+    feats[i].properties[key]=v[i];
+    if(v[i]!=null){if(v[i]<mn)mn=v[i];if(v[i]>mx)mx=v[i];}
+  }
+  _cntMatSet[mk]={season:h.season,mode:h.mode,temp:h.temp};
+  varLabel[key]=_cntLabel(mk,h);
+  rawPct[key]=pctRank(v.map(function(x){return x||0;}));
+  rawRange[key]={min:mn,max:mx};
+}
+// Scenario change in the count (future minus present) for the panel's threshold.
+function _cntDeltaArr(mk){
+  if(!_cntOk(mk)||!_cntDelta(mk))return null;
+  var tok=curScenario+'|'+curPeriod+'|'+_cntKey(_cntMatSet[mk]),dc=_cntDeltaCache[mk];
+  if(dc&&dc.tok===tok)return dc.val;
+  var fut=_cntVals(mk,_cntMatSet[mk]),feats=GJ.features,key=COUNTS.modes[mk].var,out=new Array(feats.length);
+  for(var i=0;i<feats.length;i++){
+    var p=feats[i].properties[key];
+    out[i]=(fut[i]==null||p==null)?0:fut[i]-p;
+  }
+  _cntDeltaCache[mk]={tok:tok,val:out};
+  return out;
+}
+// Measure and threshold handlers. Like any panel change, they only mark the
+// composite stale; Build rescores.
+function setMeasure(m){
+  if(m==="days"&&!_cntOk(heatMode))return;
+  heatMeasure=m;
+  if(m!=="days"&&combineMode==="raw")combineMode="average";
+  syncCountUI();
+  previewHeatMode();
+  markCompositeStale();
+}
+function setCnt(field,val){
+  var mk=heatMode;if(!_cntOk(mk))return;
+  var h=cntSet[mk];
+  if(field==="temp"){
+    val=Math.round(+val);if(isNaN(val))return;
+    val=Math.max(CNT_UI[mk].tmin,Math.min(CNT_UI[mk].tmax,val));
+    h.mode="fixed";
+  }
+  h[field]=val;
+  _materializeCnt(mk,h);
+  syncCountUI();
+  if(heatMeasure==="days"){previewHeatMode();markCompositeStale();}
+}
+// Reflect the measure and the selected mode's threshold in Advanced Settings.
+function syncCountUI(){
+  var ms=document.getElementById('adv-measure');if(!ms)return;
+  var ok=_cntOk(heatMode),days=(heatMeasure==="days"&&ok);
+  document.querySelectorAll('input[name="measure"]').forEach(function(r){r.checked=(r.value===(days?"days":"levels"));});
+  var dr=document.getElementById('ms-days');if(dr)dr.disabled=!ok;
+  var mr=document.getElementById('ms_days');if(mr)mr.classList.toggle('disabled',!ok);
+  ['levels','days'].forEach(function(k){var r=document.getElementById('ms_'+k);
+    if(r)r.classList.toggle('on',k===(days?"days":"levels"));});
+  var box=document.getElementById('cnt-opts');
+  if(box){
+    if(box.getAttribute('data-mk')!==(days?heatMode:'')){
+      box.innerHTML=days?_cntOptsHTML(heatMode):'';
+      box.setAttribute('data-mk',days?heatMode:'');
+    }
+    if(days){
+      var h=cntSet[heatMode];
+      document.querySelectorAll('input[name="cntseason"]').forEach(function(r){r.checked=(r.value===h.season);});
+      document.querySelectorAll('input[name="cntmode"]').forEach(function(r){r.checked=(r.value===h.mode);});
+      var sl=document.getElementById('cnt-temp');if(sl)sl.value=h.temp;
+      var tv=document.getElementById('cnt-temp-val');if(tv)tv.textContent=h.temp+'\\u00b0F';
+      box.classList.toggle('fixed',h.mode==="fixed");
+    }
+  }
+  syncAdvanced();
+}
+// Season and threshold controls for count mode `mk`, in Advanced Settings.
+function _cntOptsHTML(mk){
+  var u=CNT_UI[mk],zth=COUNTS.modes[mk].zone_th;
+  var eq='<span class="info-eq"><span>'+u.Noun+' = '+u.noun+' per year with '+u.sym+' &ge; <i>T</i></span></span>';
+  var zoneInfo=eq+'Coastal '+zth['7']+'&deg;F, inland '+zth['10']+'&deg;F, desert '+zth['14']+'&deg;F. '+u.zoneInfo;
+  var seasonInfo='Summer: May&ndash;Oct. Winter: Nov&ndash;Apr. The San Diego thresholds were derived for summer.';
+  return '<div class="cnt-sub">Season'+ic(seasonInfo)+'</div>'+
+    '<div class="cnt-line">'+Object.keys(CNT_SEASONS).map(function(sk){
+      return '<label class="cnt-row"><input type="radio" name="cntseason" value="'+sk+'" onchange="setCnt(\\'season\\',\\''+sk+'\\')">'+
+        CNT_SEASONS[sk].label+'</label>';}).join('')+
+    '</div>'+
+    '<div class="cnt-sub">Threshold</div>'+
+    '<div><label class="cnt-row"><input type="radio" name="cntmode" value="zone" onchange="setCnt(\\'mode\\',\\'zone\\')">San Diego health thresholds</label>'+ic(zoneInfo)+'</div>'+
+    '<div><label class="cnt-row"><input type="radio" name="cntmode" value="fixed" onchange="setCnt(\\'mode\\',\\'fixed\\')">Fixed temperature: <b id="cnt-temp-val"></b></label>'+ic(eq+u.fixedInfo)+'</div>'+
+    '<div class="cnt-fixed">'+
+      '<input type="range" id="cnt-temp" min="'+u.tmin+'" max="'+u.tmax+'" step="1" oninput="setCnt(\\'temp\\',this.value)" aria-label="'+u.Noun+' threshold in degrees Fahrenheit">'+
+      '<div class="cnt-chips">'+u.presets.map(function(p){
+        return '<button type="button" title="'+p.tip+'" onclick="setCnt(\\'temp\\','+p.t+')">'+p.t+'&deg;F</button>';}).join('')+'</div>'+
+    '</div>';
+}
+
 // Resolve a heat-mode key to its definition object.
 function heatModeDef(key){
   for(var i=0;i<HEAT_MODES.length;i++)if(HEAT_MODES[i].key===key)return HEAT_MODES[i];
@@ -2344,10 +2740,88 @@ function heatModeDef(key){
 function _panelSettings(){
   var on={sensitivity:[],adaptive:[]};
   VM.forEach(function(v){if(v.pillar!=="exposure"&&enabled[v.key])on[v.pillar].push(v.key);});
-  return {heatMode:heatMode,on:on};
+  return {heatMode:heatMode,on:on,combine:combineMode,count:_cntPanel()};
 }
 // The build's settings, or the panel's before the first build.
 function _builtSettings(){ return results?results.settings:_panelSettings(); }
+
+// The formula a set of settings scores with.
+function _combineUsed(st){
+  var c=st&&st.combine;
+  // Degree-days x Vulnerability needs a threshold; a temperature has no zero.
+  if(c==="raw"&&!(st.count&&_cntOk(st.heatMode)))return "average";
+  return COMBINE_MODES[c]?c:"average";
+}
+
+// Degree-days x Vulnerability isn't a percentile and has no fixed top, so it
+// can't use the 0-100 ramp. It is colored from 0 to today's highest tract for the
+// same settings instead, a scale held fixed across scenarios so warming shows as
+// darker.
+// Returns that maximum, or 0 for the ranked formulas (they use the 0-100 ramp).
+function _compScaleMax(st){
+  if(_combineUsed(st)!=="raw")return 0;
+  var sv=curScenario,sp=curPeriod,mx=0;
+  curScenario='present';curPeriod='';
+  try{
+    var res={exposure:exposureScore(st.heatMode,st.count)};
+    ['sensitivity','adaptive'].forEach(function(pid){res[pid]=pillarPCA(pid,st.on[pid]);});
+    var c=combinePillars(res,st);
+    for(var i=0;i<c.length;i++)if(c[i]>mx)mx=c[i];
+  }finally{curScenario=sv;curPeriod=sp;}
+  return mx||1;
+}
+// Ramp position (0-1, clamped by interpC) of composite value c; mx from _compScaleMax.
+function _compT(c,mx){return mx?c/mx:(c-2)/96;}
+
+// Equation lines for a combine formula, as an info-bubble block.
+function _combineEq(how){
+  return '<span class="info-eq">'+COMBINE_MODES[how].eq.map(function(l){return '<span>'+l+'</span>';}).join('')+'</span>';
+}
+
+// Render the Advanced Settings rows: how heat is measured, then COMBINE_MODES.
+function _advBuild(){
+  var lv='Heat relative to the rest of the county: the mode&rsquo;s layers, averaged and percentile-ranked.';
+  var dv='Days (Daytime) or nights (Nighttime) per year at or above a threshold. Not available for Humid heat '+
+    'or Surface temperature.';
+  var mh='<div class="adv-row" id="ms_levels"><label><input type="radio" name="measure" value="levels" '+
+      'onchange="setMeasure(\\'levels\\')"><span class="adv-name">Relative temperature</span>'+
+      '<span class="adv-sub">(default)</span></label>'+ic(lv)+'</div>';
+  if(_CD)mh+='<div class="adv-row" id="ms_days"><label><input type="radio" id="ms-days" name="measure" value="days" '+
+      'onchange="setMeasure(\\'days\\')"><span class="adv-name">Days above a threshold</span>'+
+      '<span class="adv-sub adv-need">(Daytime, Nighttime only)</span></label>'+ic(dv)+'</div>'+
+    '<div id="cnt-opts" class="cnt-opts"></div>';
+  document.getElementById('adv-measure').innerHTML=mh;
+  var h='';
+  Object.keys(COMBINE_MODES).forEach(function(k){
+    var m=COMBINE_MODES[k];
+    if(k==="raw"&&!_CD)return;
+    h+='<div class="adv-row" id="ar_'+k+'"><label><input type="radio" id="cmb-'+k+'" name="combine" value="'+k+
+      '" onchange="setCombine(\\''+k+'\\')"><span class="adv-name">'+m.label+'</span>'+
+      (k==="average"?'<span class="adv-sub">(default)</span>':'')+
+      (k==="raw"?'<span class="adv-sub adv-need">(needs days)</span>':'')+'</label>'+
+      ic(_combineEq(k)+m.info+'<span class="info-key">'+_EQ_KEY+'</span>')+'</div>';
+  });
+  document.getElementById('adv-combine').innerHTML=h;
+}
+
+// Advanced Settings handler. Like any panel change, it marks the composite
+// stale; only Build rescores.
+function setCombine(mode){
+  if(!COMBINE_MODES[mode])return;
+  combineMode=mode;
+  syncAdvanced();
+  markCompositeStale();
+}
+// Reflect combineMode in the Advanced Settings panel.
+function syncAdvanced(){
+  if(!document.getElementById('advanced-bar'))return;
+  document.querySelectorAll('input[name="combine"]').forEach(function(r){r.checked=(r.value===combineMode);});
+  Object.keys(COMBINE_MODES).forEach(function(k){
+    var r=document.getElementById('ar_'+k);if(r)r.classList.toggle('on',k===combineMode);});
+  var rr=document.getElementById('cmb-raw');
+  if(rr){rr.disabled=!_cntPanel();
+    document.getElementById('ar_raw').classList.toggle('disabled',rr.disabled);}
+}
 
 // Pre-compute percentile ranks for every raw variable (for preview rendering)
 var rawPct = {}; // varKey -> array of percentile values (0-100), indexed by feature
@@ -2440,6 +2914,8 @@ function updateFixedBadges(){
 // Returns null if not applicable.
 function getDeltaArr(varKey){
   if(curScenario==='present'||!DELTAS||!curPeriod)return null;
+  // Day counts aren't additive in temperature; see _cntDeltaArr.
+  if(_CNT_BY_VAR[varKey])return _cntDeltaArr(_CNT_BY_VAR[varKey]);
   var perPeriod=DELTAS[curPeriod];
   if(!perPeriod)return null;
   var perSsp=perPeriod[curScenario];
@@ -2475,6 +2951,7 @@ function fmtCmpRaw(key,val){
   var v=+val;
   if(_CMP_TEMP_KEYS[key])return v.toFixed(1)+'\\u00b0C / '+cToF(v).toFixed(1)+'\\u00b0F';
   if(_CMP_FRAC_KEYS[key])return (v*100).toFixed(1)+'%';
+  if(_CNT_BY_VAR[key])return v.toFixed(0)+' '+CNT_UI[_CNT_BY_VAR[key]].noun;
   if(key.indexOf('RPL_')===0)return v.toFixed(2);
   if(/_pctile$/.test(key))return v.toFixed(1);
   return v.toFixed(1)+'%';
@@ -2812,7 +3289,7 @@ function _uclaPopup(p){
   return '<div style="font-size:11px"><b>UCLA Heat Maps</b><br>'+
     'Excess ER visits: <b>'+(isNaN(er)?'n/a':er.toFixed(1))+'</b> per 10,000<br>'+
     '<span style="color:#888">(CalHeatScore 4, 2008–2018)</span>'+
-    '<div style="margin-top:3px">Heat-risk onset temperature:</div>'+
+    '<div style="margin-top:3px">CalHeatScore thresholds (daily max heat index):</div>'+
     'CHS1 '+f(p.chs1_th)+' · CHS2 '+f(p.chs2_th)+'<br>CHS3 '+f(p.chs3_th)+' · CHS4 '+f(p.chs4_th)+'<br>'+
     '<span style="color:#888">ZIP-resolution (UCLA/CalHeatScore), per tract</span></div>';
 }
@@ -2945,8 +3422,8 @@ function renderDataLayerLegend(id){
     var ts=TH_RAMP.map(function(c){return 'rgb('+c.join(',')+')';}).join(',');
     leg.innerHTML='<div style="font-weight:600;margin-bottom:2px">Heat-risk threshold — CalHeatScore '+CHS_NAME[_thLevel]+'</div>'+
       '<div class="dt-lst-bar" style="background:linear-gradient(to right,'+ts+')"></div>'+
-      '<div class="dt-lst-ticks"><span>'+sd[0].toFixed(0)+'°F</span><span>daily high temp (fixed scale)</span><span>'+sd[1].toFixed(0)+'°F</span></div>'+
-      '<div style="font-size:9.5px;color:#888;margin-top:3px;line-height:1.3">This level: SD tracts '+lv[0].toFixed(0)+'–'+lv[1].toFixed(0)+'°F. Scale fixed across CHS 1–4, so higher levels shade warmer. UCLA Heat Maps, per tract.</div>';
+      '<div class="dt-lst-ticks"><span>'+sd[0].toFixed(0)+'°F</span><span>daily max heat index (fixed scale)</span><span>'+sd[1].toFixed(0)+'°F</span></div>'+
+      '<div style="font-size:9.5px;color:#888;margin-top:3px;line-height:1.3">This level: SD tracts '+lv[0].toFixed(0)+'–'+lv[1].toFixed(0)+'°F. Scale fixed across CHS 1–4, so higher levels shade warmer. One value per ZIP code, shared by its tracts (UCLA Heat Maps).</div>';
     return;
   }
   var meta=RASTER_META[id], v=rasterVariant(id);
@@ -3441,7 +3918,9 @@ function openDetailDrawer(geoid){
       }
     });
     html+='</div>';
-    html+='<div class="dt-note">County percentile \\u2014 higher score = higher risk (Adaptive Capacity is scored as a capacity gap, so higher = less capacity).</div>';
+    html+='<div class="dt-note">'+(_combineUsed(_builtSettings())==="raw"
+      ?'Composite: degree-days \\u00d7 vulnerability, not a percentile. Pillars: county percentile'
+      :'County percentile')+' \\u2014 higher score = higher risk (Adaptive Capacity is scored as a capacity gap, so higher = less capacity).</div>';
     if(pr._drv){
       // PMETA label, not the raw pillar key — the Dominant Driver legend prints
       // "Heat Exposure"/"Population Sensitivity"/"Adaptive Capacity", and this
@@ -3489,7 +3968,7 @@ function openDetailDrawer(geoid){
       var dispStr=fmtCmpRaw(key,disp);
       var p=(rawPct[key]&&rawPct[key][idx]!=null)?rawPct[key][idx]:null;
       var higherIsWorse=(POLARITY&&POLARITY[key]!==false);
-      rows+=_dtRow(meta.label, dispStr, p, higherIsWorse);
+      rows+=_dtRow(meta.label, dispStr, p, higherIsWorse, _isImputed(pr,key));
     });
     if(rows){
       html+='<div class="dt-section">'+
@@ -3531,7 +4010,9 @@ function closeDetailDrawer(){
 // high is good" (City of SD feedback, 2026-10). No "lower than X% of tracts"
 // gloss either — pctRank midranks ties, so it would be false for zero-heavy
 // variables (ag workers: 522 of 735 tracts at 0%).
-function _dtRow(label, dispVal, pct, higherIsWorse){
+// True if load_data() filled variable `key` with the county median for this tract.
+function _isImputed(pr,key){return !!pr._imputed&&(';'+pr._imputed+';').indexOf(';'+key+';')>=0;}
+function _dtRow(label, dispVal, pct, higherIsWorse, imputed){
   if(pct==null){
     return '<div class="dt-var-row">'+
       '<div class="dt-var-top"><span class="dt-var-label">'+_addrEsc(label)+'</span>'+
@@ -3547,6 +4028,7 @@ function _dtRow(label, dispVal, pct, higherIsWorse){
     '<span class="dt-var-val">'+_addrEsc(dispVal)+'<span class="dt-var-dir">\\u00b7 '+dirNote+'</span></span></div>'+
     '<div class="dt-var-bar-wrap"><div class="dt-var-bar" style="width:'+width+'%;background:'+color+'"></div></div>'+
     '<div class="dt-var-pct">'+_ord(riskPct)+' percentile risk</div>'+
+    (imputed?'<div class="dt-var-imp">No source data for this tract; shows the county median.</div>':'')+
   '</div>';
 }
 function _dtRowNA(label){
@@ -4175,27 +4657,92 @@ function pillarPCA(pid,keys){
   return{scores:pctRank(w),pcs:pcs,nret:nret,totvar:Math.round(tv*1000)/10,keys:keys};
 }
 
+// A layer's per-tract values under the current scenario (climate delta added).
+// A count (hot days, warm nights) comes from `cnt`, the build's threshold, when
+// given; otherwise from pr[key], which shows the panel's threshold.
+function _layerVals(key,cnt){
+  var feats=GJ.features,N=feats.length,x=new Array(N),i,mk=_CNT_BY_VAR[key];
+  if(mk&&cnt&&_cntOk(mk)){
+    var cv=_cntVals(mk,cnt);
+    for(i=0;i<N;i++)x[i]=cv[i]==null?0:cv[i];
+    return x;
+  }
+  var d=getDeltaArr(key);
+  for(i=0;i<N;i++){var v=feats[i].properties[key];if(v==null)v=0;if(d)v+=d[i];x[i]=v;}
+  return x;
+}
+
 // Exposure pillar score for the currently-selected heat mode. NOT PCA:
 // the mean of the mode's z-scored member layers (climate deltas applied),
 // percentile-ranked. Returns a result shaped like pillarPCA's (scores + empty
 // pcs) so the rest of the pipeline is unchanged. Returns null if no data.
-function exposureScore(modeKey){
+// `cnt` (the build's count setting, or null for levels) measures the mode as
+// days above a threshold instead: its one count layer, see _layerVals.
+function exposureScore(modeKey,cnt){
   var mode=heatModeDef(modeKey);if(!mode)return null;
   var feats=GJ.features,N=feats.length,i,j;
-  var keys=mode.layers.filter(function(k){
+  var cv=(cnt&&_cntOk(modeKey))?COUNTS.modes[modeKey].var:null;
+  var keys=cv?[cv]:mode.layers.filter(function(k){
     for(var t=0;t<N;t++){if(feats[t].properties[k]!=null)return true;}return false;});
   if(!keys.length)return null;
   var acc=new Array(N);for(i=0;i<N;i++)acc[i]=0;
   for(j=0;j<keys.length;j++){
-    var d=getDeltaArr(keys[j]),x=new Array(N),mu=0;
-    for(i=0;i<N;i++){var v=feats[i].properties[keys[j]];if(v==null)v=0;if(d)v+=d[i];x[i]=v;mu+=v;}
+    var x=_layerVals(keys[j],cv?cnt:null),mu=0;
+    for(i=0;i<N;i++)mu+=x[i];
     mu/=N;var sd=0;for(i=0;i<N;i++)sd+=(x[i]-mu)*(x[i]-mu);
     sd=Math.sqrt(sd/(N-1));if(sd<1e-10)sd=1;
     for(i=0;i<N;i++)acc[i]+=(x[i]-mu)/sd;
   }
   for(i=0;i<N;i++)acc[i]/=keys.length;
   return{scores:pctRank(acc),pcs:[],nret:0,totvar:null,keys:keys,
-         mode:mode.key,label:mode.label};
+         mode:mode.key,label:cv?mode.label+' ('+_cntShort(modeKey,cnt)+')':mode.label};
+}
+
+// Composite percentile per tract from a build's pillar results `res`, scored
+// with the formula its settings `st` call for (see COMBINE_MODES above).
+function combinePillars(res,st){
+  var N=GJ.features.length,i,how=_combineUsed(st);
+  var E=res.exposure?res.exposure.scores:null;
+  var S=res.sensitivity?res.sensitivity.scores:null;
+  var A=res.adaptive?res.adaptive.scores:null;
+  if(how==="raw"){
+    // Degree-days over the threshold per day of the season (scenario-adjusted)
+    // times vulnerability. Not ranked, so a scenario that warms every tract raises
+    // every tract; unlike a day count, degree-days keep rising once nearly every
+    // day is over the threshold.
+    var H=_cntVals(st.heatMode,st.count,_cntDegDays),L=COUNTS.season_days[st.count.season],out=new Array(N);
+    for(i=0;i<N;i++){
+      var w=0,n=0;
+      if(S){w+=S[i];n++;}
+      if(A){w+=100-A[i];n++;}
+      out[i]=Math.round((H[i]||0)/L*(n?w/n:100)*10)/10;
+    }
+    return out;
+  }
+  if(how==="product"){
+    // Exposure times vulnerability, the mean of Sensitivity and the Adaptive
+    // Capacity gap.
+    var raw=new Array(N);
+    for(i=0;i<N;i++){
+      var v=0,c=0;
+      if(S){v+=S[i];c++;}
+      if(A){v+=100-A[i];c++;}
+      raw[i]=(E?E[i]:1)*(c?v/c:1);
+    }
+    return pctRank(raw);
+  }
+  // The mean of the pillar percentiles, ranked again across the county so it is
+  // a percentile too. The raw mean bunches around 50 (a tract is rarely at the
+  // top of all three pillars), so a "75" was really the 99th percentile.
+  var avg=new Array(N);
+  for(i=0;i<N;i++){
+    var sum=0,cnt=0;
+    if(E){sum+=E[i];cnt++;}
+    if(S){sum+=S[i];cnt++;}
+    if(A){sum+=100-A[i];cnt++;}
+    avg[i]=cnt>0?sum/cnt:50;
+  }
+  return pctRank(avg);
 }
 
 /* ================================================================
@@ -4220,12 +4767,12 @@ function compute(settings){
       if(curLayer==="heatmode")curLayer="composite";
     }
     // Exposure = selected heat mode (no PCA); Sensitivity/Adaptive = PCA.
-    var res={exposure:exposureScore(settings.heatMode)};
+    var res={exposure:exposureScore(settings.heatMode,settings.count)};
     ["sensitivity","adaptive"].forEach(function(pid){res[pid]=pillarPCA(pid,settings.on[pid]);});
     // write to features
-    var N=GJ.features.length,avg=new Array(N);
+    var N=GJ.features.length;
     for(var i=0;i<N;i++){
-      var pr=GJ.features[i].properties,sum=0,cnt=0;
+      var pr=GJ.features[i].properties;
       // Drop the previous build's pillar fields first. A pillar left out of this
       // build would otherwise keep its old score, and the radar, detail drawer,
       // compare views and tract PDF would go on showing it.
@@ -4235,11 +4782,7 @@ function compute(settings){
         pr["_"+pid]=res[pid].scores[i];
         for(var k=0;k<res[pid].pcs.length;k++)
           pr["_"+pid+"_pc"+(k+1)]=res[pid].pcs[k].scores[i];
-        var s=res[pid].scores[i];
-        if(pid==="adaptive")s=100-s;
-        sum+=s;cnt++;
       });
-      avg[i]=cnt>0?sum/cnt:50;
       var eS=res.exposure?res.exposure.scores[i]:0;
       var sS=res.sensitivity?res.sensitivity.scores[i]:0;
       var aD=res.adaptive?(100-res.adaptive.scores[i]):0;
@@ -4248,15 +4791,13 @@ function compute(settings){
       // kept for the trivariate Driver Mix layer's barycentric blend.
       pr._drvE=eS;pr._drvS=sS;pr._drvA=aD;
     }
-    // The composite is the mean of the pillar percentiles, ranked again across
-    // the county so it is a percentile too. The raw mean bunches around 50 (a
-    // tract is rarely at the top of all three pillars), so a "75" was really the
-    // 99th percentile and the top of the colour ramp was never used.
-    var compR=pctRank(avg);
+    // Average (default) or another formula picked in Advanced Settings.
+    var compR=combinePillars(res,settings);
+    res.compMax=_compScaleMax(settings);
     for(var i=0;i<N;i++){
       var pr=GJ.features[i].properties;
       pr._comp=compR[i];
-      pr._drvI=pr._comp/100;
+      pr._drvI=res.compMax?Math.min(1,pr._comp/res.compMax):pr._comp/100;
     }
     res.settings=settings;
     results=res;
@@ -4341,7 +4882,7 @@ function fcolor(pr,fi){
     var hv=harr?harr[fi]:null;
     if(hv==null)return"#ccc";
     return toHex(interpC(pcc.exposure||cr,(hv-2)/96));}
-  if(curLayer==="composite"){if(pr._comp==null)return"#ccc";return toHex(interpC(cr,(pr._comp-2)/96));}
+  if(curLayer==="composite"){if(pr._comp==null)return"#ccc";return toHex(interpC(cr,_compT(pr._comp,results&&results.compMax)));}
   if(curLayer==="exposure"){var ev=pr._exposure;if(ev==null)return"#ccc";
     return toHex(interpC(pcc.exposure||cr,(ev-2)/96));}
   if(curLayer==="driver"){var b=drgb[pr._drv]||[128,128,128];
@@ -4424,29 +4965,21 @@ function _radarInv(key){ return POLARITY[key]===false; }
 
 // Per-mode exposure composite percentiles — exposureScore() run for EVERY heat
 // mode, not just the selected one, so each mode-spoke shows its true composite
-// and the selected mode's spoke reconciles exactly with the pillar score.
-// Cached per scenario/period token (deltas only change with those).
-var _expModeCache={tok:null,val:null};
-function expModeScores(){
-  var tok=curScenario+'|'+curPeriod;
-  if(_expModeCache.tok===tok&&_expModeCache.val)return _expModeCache.val;
-  var feats=GJ.features,N=feats.length,out={},i,j;
+// and the selected mode's spoke reconciles exactly with the pillar score. `st`
+// says which mode is selected and how it is measured (the panel's by default);
+// the other modes are scored as levels. Cached per scenario/period and `st`.
+var _expModeCache={};
+function expModeScores(st){
+  st=st||{heatMode:heatMode,count:_cntPanel()};
+  var tok=curScenario+'|'+curPeriod+'|'+st.heatMode+'|'+_cntKey(st.count);
+  if(_expModeCache[tok])return _expModeCache[tok];
+  var out={};
   HEAT_MODES.forEach(function(mode){
-    var keys=mode.layers.filter(function(k){
-      for(var t=0;t<N;t++){if(feats[t].properties[k]!=null)return true;}return false;});
-    if(!keys.length){out[mode.key]=null;return;}
-    var acc=new Array(N);for(i=0;i<N;i++)acc[i]=0;
-    for(j=0;j<keys.length;j++){
-      var d=getDeltaArr(keys[j]),x=new Array(N),mu=0;
-      for(i=0;i<N;i++){var v=feats[i].properties[keys[j]];if(v==null)v=0;if(d)v+=d[i];x[i]=v;mu+=v;}
-      mu/=N;var sd=0;for(i=0;i<N;i++)sd+=(x[i]-mu)*(x[i]-mu);
-      sd=Math.sqrt(sd/(N-1));if(sd<1e-10)sd=1;
-      for(i=0;i<N;i++)acc[i]+=(x[i]-mu)/sd;
-    }
-    for(i=0;i<N;i++)acc[i]/=keys.length;
-    out[mode.key]=pctRank(acc);
+    var r=exposureScore(mode.key,mode.key===st.heatMode?st.count:null);
+    out[mode.key]=r?r.scores:null;
   });
-  _expModeCache={tok:tok,val:out};
+  if(Object.keys(_expModeCache).length>=8)_expModeCache={};
+  _expModeCache[tok]=out;
   return out;
 }
 // Rank a pillar PCA result's variables by contribution to the composite
@@ -4468,7 +5001,7 @@ function radarImportance(R){
 // (active), backfilled with greyed default variables to fill four.
 function radarSpokes(sec,fi){
   if(sec.pillar==='exposure'){
-    var ms=expModeScores(), built=_builtSettings().heatMode;
+    var bs=_builtSettings(), ms=expModeScores(bs), built=bs.heatMode;
     return HEAT_MODES.map(function(m){
       var arr=ms[m.key], lead=(m.layers&&m.layers.length)?m.layers[0]:null;
       return {key:m.key, short:(_EXP_MODE_SHORT[m.key]||m.label), full:m.label,
@@ -4526,7 +5059,7 @@ function radarSVG(fi,pr){
     // Pillar score. Exposure reads the built mode's composite so the centre
     // dot and header reconcile exactly with that mode's spoke.
     var score;
-    if(isExp){var ms=expModeScores(),sa=ms[_builtSettings().heatMode];score=(sa&&sa[fi]!=null)?sa[fi]:0;}
+    if(isExp){var bs=_builtSettings(),ms=expModeScores(bs),sa=ms[bs.heatMode];score=(sa&&sa[fi]!=null)?sa[fi]:0;}
     else{var sv=pr[sec.scoreKey];
       if(sv!=null){score=sec.invScore?100-sv:sv;}
       else if(results){score=null;}   // pillar left out of the build: no score
@@ -4690,7 +5223,7 @@ function drawTracts(){
         }
       }else{
         if(p._comp!=null){
-          var _pc=_dtRiskColor(p._comp);
+          var _cm=results&&results.compMax,_pc=_dtRiskColor(_cm?Math.min(100,p._comp/_cm*100):p._comp);
           h+='<div style="display:inline-block;margin:2px 0 4px;font-size:11px;font-weight:600;'+
             'padding:3px 9px;border-radius:999px;color:#fff;background:'+_pc+'">Composite risk '+
             p._comp.toFixed(0)+'/100</div>';
@@ -4825,6 +5358,15 @@ function _appendStaleNote(){
     'Showing the last build \\u2014 your changes aren\\u2019t applied yet.</div>');
 }
 
+// Days-above-threshold preview: the panel's threshold and the range it gives.
+function _cntLegendLine(){
+  if(!_cntPanel())return '';
+  var key=COUNTS.modes[heatMode].var,v=_layerVals(key),mn=Infinity,mx=-Infinity;
+  for(var i=0;i<v.length;i++){if(v[i]<mn)mn=v[i];if(v[i]>mx)mx=v[i];}
+  return '<div style="font-size:10px;color:#555;margin-bottom:4px">'+varLabel[key]+': '+
+    Math.round(mn)+'\\u2013'+Math.round(mx)+' '+CNT_UI[heatMode].noun+'</div>';
+}
+
 function _showLegendBody(){
   var el=document.getElementById("legend");
   // Selected heat mode, previewed live — not yet folded into a build.
@@ -4834,6 +5376,7 @@ function _showLegendBody(){
     el.innerHTML='<div style="font-weight:600;margin-bottom:2px">Heat Exposure \\u2014 '+_addrEsc((md&&md.label)||'')+
       ic('The selected heat mode, scored as the mean of its z-scored layers and percentile-ranked across San Diego County tracts. Higher = hotter relative to other tracts. This is a preview of the mode on its own; it is not a composite.')+'</div>'+
       '<div style="font-size:10px;color:#b45309;margin-bottom:4px">Preview \\u2014 click Build to fold this into the composite.</div>'+
+      _cntLegendLine()+
       '<div class="grad" style="background:linear-gradient(to right,'+hstops+')"></div>'+
       '<div class="labels"><span>Low</span><span>High</span></div>';
     el.style.display="block";return;
@@ -4860,10 +5403,14 @@ function _showLegendBody(){
     el.style.display="block";return;
   }
   if(curLayer==="composite"){
+    var cmx=results&&results.compMax;
     var cstops=pal('CR').map(function(c){return"rgb("+c.join(",")+")"}).join(",");
-    el.innerHTML='<div style="font-weight:600;margin-bottom:2px">Composite Risk'+ic('Mean of the three pillar scores: Heat Exposure, Population Sensitivity, and low Adaptive Capacity. Heat Exposure is the heat mode you selected; Sensitivity and Adaptive Capacity are PCA-weighted composites of the variables you turned on. Each is percentile-ranked across San Diego County tracts. Higher = greater overall heat risk.')+'</div>'+
+    el.innerHTML='<div style="font-weight:600;margin-bottom:2px">Composite Risk'+ic(_compositeInfo('Mean of the three pillar scores: Heat Exposure, Population Sensitivity, and low Adaptive Capacity. Heat Exposure is the heat mode you selected; Sensitivity and Adaptive Capacity are PCA-weighted composites of the variables you turned on. Each is percentile-ranked across San Diego County tracts. Higher = greater overall heat risk.'))+'</div>'+
       '<div class="grad" style="background:linear-gradient(to right,'+cstops+')"></div>'+
-      '<div class="labels"><span>Low</span><span>High</span></div>';
+      (cmx?'<div class="labels"><span>0</span><span>'+Math.round(cmx)+'</span></div>'+
+        '<div style="font-size:10px;color:#555;margin-top:3px;line-height:1.35">Degree-days \\u00d7 Vulnerability, not a '+
+        'percentile. Colors run from 0 to today\\u2019s highest tract; scenarios keep this scale.</div>'
+      :'<div class="labels"><span>Low</span><span>High</span></div>');
     el.style.display="block";
   }else if(curLayer==="exposure"){
     var estops=(pal('PCC').exposure||pal('CR')).map(function(c){return"rgb("+c.join(",")+")"}).join(",");
@@ -4986,9 +5533,14 @@ function syncBuildBtn(){
 function selectHeatMode(key){
   if(!heatModeDef(key))return;
   heatMode=key;
+  // Only Daytime and Nighttime heat can be measured in days, and Days x
+  // Vulnerability needs days.
+  if(!_cntOk(key))heatMeasure="levels";
+  if(heatMeasure!=="days"&&combineMode==="raw")combineMode="average";
   var rows=document.querySelectorAll('.mode-row');
   for(var i=0;i<rows.length;i++)rows[i].classList.remove('on');
   var row=document.getElementById('mr_'+key);if(row)row.classList.add('on');
+  syncCountUI();
   previewHeatMode();
   markCompositeStale();
 }
@@ -5128,10 +5680,20 @@ function _patternBlurb(r,k){
   return 'Driven by: '+parts.join(', ')+'.';
 }
 
+// Info text for the Composite Risk layer: the build's equation, then `avgText`
+// under the default Average combine or the Advanced Settings option it used.
+function _compositeInfo(avgText){
+  var st=results&&results.settings,how=_combineUsed(st),m=COMBINE_MODES[how];
+  var key='<span class="info-key">'+_EQ_KEY+'</span>';
+  var eq=_combineEq(how);
+  if(how==="average")return eq+avgText+key;
+  return eq+m.label+' (Advanced Settings). '+m.info+key;
+}
+
 function showLayerBtns(){
   var el=document.getElementById("layer-buttons"),html="";
   [{id:"composite",label:"Composite Risk",dot:"#bd0026",
-    info:"The overall score: the average of the three pillar percentiles (Heat Exposure, Population Sensitivity, and low Adaptive Capacity), ranked again across San Diego County tracts so it reads as a percentile. Higher = greater heat risk."},
+    info:_compositeInfo("The overall score: the average of the three pillar percentiles (Heat Exposure, Population Sensitivity, and low Adaptive Capacity), ranked again across San Diego County tracts so it reads as a percentile. Higher = greater heat risk.")},
    {id:"driver",label:"Dominant Driver",dot:"#2c3e50",
     info:"Colors each tract by its largest risk driver: Heat Exposure, Population Sensitivity, or low Adaptive Capacity. Lighter shades mean lower composite risk."},
    {id:"drivermix",label:"Driver Mix",dot:"conic-gradient(#c0392b 0deg 120deg,#6a51a3 120deg 240deg,#16a052 240deg 360deg)"}].forEach(function(b){
@@ -5818,22 +6380,11 @@ function computeCompositeFor(scenario, period){
   curPeriod=(scenario==='present')?'':(period||'');
   try{
     var st=_builtSettings();
-    var res={exposure:exposureScore(st.heatMode)};
+    var res={exposure:exposureScore(st.heatMode,st.count)};
     ['sensitivity','adaptive'].forEach(function(pid){
       res[pid]=pillarPCA(pid,st.on[pid]);
     });
-    var N=GJ.features.length, avg=new Array(N);
-    for(var i=0;i<N;i++){
-      var sum=0,cnt=0;
-      ['exposure','sensitivity','adaptive'].forEach(function(pid){
-        if(!res[pid])return;
-        var s=res[pid].scores[i];
-        if(pid==='adaptive')s=100-s;
-        sum+=s;cnt++;
-      });
-      avg[i]=cnt>0?sum/cnt:50;
-    }
-    return pctRank(avg);   // ranked, as in compute()
+    return combinePillars(res,st);   // same formula as compute()
   } finally {
     curScenario=savedScn;
     curPeriod=savedPer;
@@ -5847,7 +6398,8 @@ function computeExposureFor(scenario, period){
   curScenario=scenario;
   curPeriod=(scenario==='present')?'':(period||'');
   try{
-    var res=exposureScore(_builtSettings().heatMode);
+    var st=_builtSettings();
+    var res=exposureScore(st.heatMode,st.count);
     return res?res.scores:null;
   } finally {
     curScenario=savedScn;
@@ -5937,11 +6489,11 @@ function renderScnCompareSide(side){
     scnCmpComp.a=comp;
     // Pre-cache exposure for A so the right side doesn't have to re-run it
     scnCmpExp.a=computeExposureFor(scn, period);
-    var cr=pal('CR');
+    var cr=pal('CR'), cmx=_compScaleMax(_builtSettings());
     styleFn=function(f){
       var idx=window._gIdx[f.properties.GEOID]||0;
       var c=comp[idx];
-      return {fillColor:toHex(interpC(cr,(c-2)/96)),color:'#fff',weight:0.4,fillOpacity:0.85};
+      return {fillColor:toHex(interpC(cr,_compT(c,cmx))),color:'#fff',weight:0.4,fillOpacity:0.85};
     };
     tipFn=function(f,lyr){
       var idx=window._gIdx[f.properties.GEOID]||0;
@@ -6100,6 +6652,13 @@ function _ensurePdfLibs(){
   if(!window.jspdf)needs.push(_loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
     'sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk'));
   return Promise.all(needs);
+}
+
+// PDF header suffix naming a non-default combine formula; '' for Average.
+function _combinePdfTag(){
+  var st=results&&results.settings,how=_combineUsed(st);
+  if(how==="average")return '';
+  return '  \\u2022  '+COMBINE_MODES[how].label;
 }
 
 function _scenarioLabel(){
@@ -7050,7 +7609,7 @@ function _heroPdfTwoPanel(cL,cR,opts){
   var lead=(opts.jurisName?opts.jurisName+'  \\u2014  ':'')+'Composite Risk & Dominant Driver';
   pdf.text(lead,M,55);
   pdf.setTextColor(120,130,148);
-  pdf.text('  \\u2022  '+_scenarioLabel(),M+pdf.getTextWidth(lead),55);
+  pdf.text('  \\u2022  '+_scenarioLabel()+_combinePdfTag(),M+pdf.getTextWidth(lead),55);
 
   // ── Two panels side by side ────────────────────────────────
   var gap=22, capH=15, legH=40;
@@ -7418,7 +7977,7 @@ function _tractPdfBuild(idx,feat,radarC,mapC,luC){
   pdf.setFont('helvetica','normal');pdf.setFontSize(10);pdf.setTextColor(71,85,105);
   pdf.text(place+'  \\u00b7  GEOID '+geoid,M,46);
   pdf.setFontSize(9);pdf.setTextColor(120,130,148);
-  pdf.text(_scenarioLabel(),M,58);
+  pdf.text(_scenarioLabel()+_combinePdfTag(),M,58);
   pdf.setFont('helvetica','bold');pdf.setFontSize(9.5);pdf.setTextColor(37,99,235);
   var wm='San Diego Heat Risk Explorer';
   pdf.text(wm,pw-M-pdf.getTextWidth(wm),30);
@@ -7895,6 +8454,7 @@ function _exportColumnSpec(){
     if(results.sensitivity)cols.push({key:'sensitivity_score',label:'sensitivity_score'});
     if(results.adaptive)cols.push({key:'adaptive_score',label:'adaptive_score'});
   }
+  cols.push({key:'imputed_vars',label:'imputed_vars'});
   // Attribution, repeated on every row, so the file carries its license and a
   // link to the per-variable source table once it leaves this site.
   Object.keys(EXPORT_META).forEach(function(k){cols.push({key:k,label:k,meta:true});});
@@ -7909,6 +8469,7 @@ function _rowValueFor(col,i,pr){
   if(col.key==='period')return curPeriod;
   if(col.key==='composite_risk')return (pr._comp!==undefined&&pr._comp!==null)?pr._comp:null;
   if(col.key==='composite_driver')return pr._drv||null;
+  if(col.key==='imputed_vars')return pr._imputed||'';
   if(col.key==='exposure_score')return (pr._exposure!==undefined)?pr._exposure:null;
   if(col.key==='sensitivity_score')return (pr._sensitivity!==undefined)?pr._sensitivity:null;
   if(col.key==='adaptive_score')return (pr._adaptive!==undefined)?pr._adaptive:null;
@@ -7995,7 +8556,13 @@ var _DICT_DERIVED={
     source:'Computed by this tool',source_url:_SRC_SELF,
     notes:'Mean of the active pillar scores, with Adaptive Capacity inverted '+
           '(100 minus its score), percentile-ranked across the county. Depends on the heat mode and variables the map was '+
-          'built from (listed in the file header) \\u2014 it is not a fixed published index.'},
+          'built from (listed in the file header) \\u2014 it is not a fixed published index. The Advanced Settings '+
+          'options score it differently; the header\\u2019s composite formula line says which was used.'},
+  imputed_vars:{label:'Variables filled with the county median',group:'Data quality',
+    units:'semicolon-separated variable keys',
+    source:'Computed by this tool',source_url:_SRC_SELF,
+    notes:'The source had no value for this tract (most often a low-population tract), so the tool used the '+
+          'San Diego County median of that variable to keep the tract scored. Blank = every variable has a source value.'},
   composite_driver:{label:'Dominant pillar',group:'Index output',
     units:'exposure | sensitivity | adaptive',
     source:'Computed by this tool',source_url:_SRC_SELF,
@@ -8060,8 +8627,10 @@ function _buildDataDictionary(cols){
   var rows=[];
   cols.forEach(function(c){
     if(_DICT_DERIVED[c.key]){
-      var d=_DICT_DERIVED[c.key];
-      rows.push(_dictRow({column:c.label,label:d.label,group:d.group,units:d.units,
+      var d=_DICT_DERIVED[c.key],units=d.units;
+      if(c.key==='composite_risk'&&_combineUsed(_builtSettings())==='raw')
+        units='degree-days above the threshold per season day (deg F) x vulnerability, not a percentile';
+      rows.push(_dictRow({column:c.label,label:d.label,group:d.group,units:units,
         higher_value_means:d.higher_value_means,source:d.source,
         source_url:d.source_url,notes:d.notes}));
       return;
@@ -8080,6 +8649,15 @@ function _buildDataDictionary(cols){
     }
     if(c.adjOf){
       var va=vmByKey[c.adjOf];if(!va)return;
+      var amk=_CNT_BY_VAR[c.adjOf];
+      if(amk){
+        rows.push(_dictVarRow(va,{column:c.label,
+          label:varLabel[c.adjOf]+' \\u2014 scenario-adjusted',
+          notes:CNT_UI[amk].Noun+' under '+curScenario+' '+(curPeriod||'')+': the threshold is lowered by the '+
+                'tract\\u2019s LOCA2 '+COUNTS.modes[amk].delta+' delta and the '+CNT_UI[amk].noun+' are read off '+
+                'its present-day curve, i.e. the whole temperature distribution shifts. LOCA2: '+_SRC_LOCA}));
+        return;
+      }
       rows.push(_dictVarRow(va,{column:c.label,
         label:va.label+' \\u2014 scenario-adjusted',
         notes:'Raw '+c.adjOf+' plus the LOCA2 '+(DELTA_MAP[c.adjOf]||'')+' delta for '+
@@ -8089,6 +8667,14 @@ function _buildDataDictionary(cols){
       return;
     }
     var v=vmByKey[c.key];
+    var vmk=_CNT_BY_VAR[c.key];
+    if(v&&vmk){
+      rows.push(_dictVarRow(v,{column:c.label,label:varLabel[c.key],
+        notes:'Present day: '+_cntDefinition(vmk,_cntMatSet[vmk])+'. Read off each tract\\u2019s count '+
+              'curve, built from '+CNT_UI[vmk].data+' interpolated to tracts with no '+
+              'station above 40% of the weight.'}));
+      return;
+    }
     if(v)rows.push(_dictVarRow(v,{column:c.label}));
   });
   // Withheld variables, so an absent column is explained rather than mysterious.
@@ -8115,12 +8701,19 @@ function _exportManifest(cols,nRows){
     tool:_SRC_SELF,
     tracts:nRows,
     tract_vintage:'2020 Census tracts (TIGER/Line)',
-    heat_mode:md?(md.key+' \\u2014 '+md.label):heatMode,
-    heat_mode_layers:md?md.layers.join(' + '):'',
+    heat_mode:md?(md.key+' \\u2014 '+md.label+
+      (st.count&&_cntOk(md.key)?' (measured as '+_cntDefinition(md.key,st.count)+')':'')):heatMode,
+    heat_mode_layers:md?(st.count&&_cntOk(md.key)?COUNTS.modes[md.key].var:md.layers.join(' + ')):'',
     scenario:curScenario,
     period:(curScenario==='present'?'':(curPeriod||'')),
     composite_variables:onVars.join(' '),
+    composite_formula:_combineFormula(st),
     fields:_buildDataDictionary(cols)};
+}
+
+// Plain-text statement of the composite formula a build used, for exports.
+function _combineFormula(st){
+  return COMBINE_MODES[_combineUsed(st)].formula;
 }
 
 function _dictionaryToCSV(cols,nRows){
@@ -8135,6 +8728,7 @@ function _dictionaryToCSV(cols,nRows){
     '# heat mode: '+man.heat_mode+'  [layers: '+man.heat_mode_layers+']',
     '# scenario: '+man.scenario+(man.period?'  period: '+man.period:''),
     '# variables in the composite: '+(man.composite_variables||'(none)'),
+    '# composite formula: '+man.composite_formula,
     '# cite as: '+man.citation,
     '# license: '+man.license,
     '# full source table: '+man.sources_url,
@@ -8220,7 +8814,10 @@ document.addEventListener('keydown',function(e){
 /* ================================================================
    INIT
    ================================================================ */
+if(_CD)Object.keys(COUNTS.modes).forEach(function(mk){_materializeCnt(mk,cntSet[mk]);});
 buildUI();
+_advBuild();
+syncCountUI();
 showLayerBtns();
 // Restore CB-mode preference (state already loaded above; sync DOM + checkbox)
 if(cbMode){

@@ -19,6 +19,7 @@ ALLOWED_SCRIPT_FILES = {
     "build_userguide_pdf.sh",
     "build_ucla_heat_tract_xwalk.py",
     "build_cec_zone_tract_xwalk.py",
+    "compare_pillar_weighting.py",
     "build_context_layers.py",
     "build_hero_figure.py",
     "build_coolzones.py",

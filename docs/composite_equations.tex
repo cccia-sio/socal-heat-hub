@@ -1,0 +1,80 @@
+% Composite heat-risk equations, as scored by scripts/build_diy_pca_viewer.py
+% (mirrored in scripts/build_hero_figure.py).
+% Build: cd docs && pdflatex composite_equations.tex
+\documentclass[11pt]{article}
+\usepackage[margin=0.8in,vmargin=0.5in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{titlesec}
+\titlespacing*{\section}{0pt}{2.2ex}{1.2ex}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+% Every table: padding comes from the rules, so each row gets the same room
+% above and below whatever it holds.
+\setlength{\aboverulesep}{3pt}
+\setlength{\belowrulesep}{3pt}
+\newcommand{\rowsep}{\specialrule{0.3pt}{3pt}{3pt}}
+\newcommand{\R}{\operatorname{R}}
+\newcommand{\PCA}{\R\!\left(\sum_{m} w_m P_m\right)}
+% Option label: name, then smaller lines under it (separate them with \\).
+\newcommand{\opt}[2]{{\renewcommand{\arraystretch}{1}\begin{tabular}[c]{@{}l@{}}#1\\\small #2\end{tabular}}}
+
+\begin{document}
+
+{\Large\bfseries San Diego Heat Risk: Methods}
+
+\section*{Exposure ($E$) \;$|$\; Sensitivity ($S$) \;$|$\; Adaptive Capacity ($A$)}
+{\renewcommand{\arraystretch}{1.2}
+\begin{tabular*}{\textwidth}{@{}l@{\hspace{6pt}}l@{\extracolsep{\fill}}>{$\displaystyle}c<{$}>{$\displaystyle}c<{$}>{$\displaystyle}c<{$}@{}}
+\toprule
+ & & E & S & A \\
+\midrule
+1a & \opt{Ranked average (default)}{exposure: temperature rank} & \R\!\left(\frac{1}{K}\sum_{k=1}^{K} z_k\right) & \vdots & \vdots \\
+\rowsep
+1b & \opt{Ranked average}{exposure: days-over-threshold rank} & \R(D) & \vdots & \vdots \\
+\rowsep
+2a & \opt{Ranked product}{exposure: temperature rank} & \R\!\left(\frac{1}{K}\sum_{k=1}^{K} z_k\right) & \PCA & \PCA \\
+\rowsep
+2b & \opt{Ranked product}{exposure: days-over-threshold rank} & \R(D) & \vdots & \vdots \\
+\rowsep
+3 & \opt{Absolute product}{comparable across scenarios\\\small exposure: degree-days per season day} & \frac{H}{L} & \vdots & \vdots \\
+\bottomrule
+\end{tabular*}}
+
+\section*{Notation}
+{\small\renewcommand{\arraystretch}{1.0}
+\begin{tabularx}{\textwidth}{@{}>{$}l<{$}>{$}l<{$}>{\raggedright\arraybackslash}X@{\qquad}>{$}l<{$}>{$}l<{$}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\R(\cdot) & \in (0, 100] & percentile rank across county tracts &
+D & \in [0, L] & days (Daytime) or nights (Nighttime) at or above threshold $T$ in the season \\
+\rowsep
+z_k & \in (-\infty, \infty) & z-score of heat-mode layer $k$ &
+H & \in [0, \infty) & degree-days above $T$ in the season: $\sum \max(0,\, T_{\max} - T)$ over days ($T_{\min}$, nights) \\
+\rowsep
+P_m & \in (-\infty, \infty) & score of principal component $m$ of the pillar's variables &
+L & \in \{181, 184, 365\} & days in season: 184 Summer (May--Oct), 181 Winter (Nov--Apr), 365 All year \\
+\rowsep
+w_m & \in (0, 1] & $\lambda_m / \sum_j \lambda_j$, eigenvalue share; components with $\lambda_m > 1$ &
+T & \in [55, 105] & threshold (\textdegree F), user-set: days 65--105, nights 55--80; default: climate-zone health thresholds \\
+\rowsep
+S & \in (0, 100] & sensitivity rank; high = more sensitive &
+A & \in (0, 100] & adaptive capacity rank; high = more capacity, so $C$ uses $100 - A$ \\
+\bottomrule
+\end{tabularx}}
+
+\section*{Composite Risk Index ($C$)}
+{\renewcommand{\arraystretch}{1.2}
+\begin{tabular*}{\textwidth}{@{}l@{\hspace{6pt}}l@{\extracolsep{\fill}}>{$\displaystyle}l<{$}@{}}
+\toprule
+1a, 1b & \opt{Ranked average}{different exposure definitions between 1a and 1b} & C = \R\!\left(\frac{E + S + (100 - A)}{3}\right) \\
+\rowsep
+2a, 2b & \opt{Ranked product}{different exposure definitions between 2a and 2b} & C = \R\!\left(E \cdot \frac{S + (100 - A)}{2}\right) \\
+\rowsep
+3 & \opt{Absolute product}{comparable across scenarios} & C = E \cdot \frac{S + (100 - A)}{2} \\
+\bottomrule
+\end{tabular*}}
+
+
+\end{document}

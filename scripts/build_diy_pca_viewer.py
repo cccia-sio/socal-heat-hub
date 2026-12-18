@@ -1402,21 +1402,32 @@ details.pc-group[open]>summary::before{transform:rotate(90deg)}
   border:none;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:500;
   cursor:pointer;font-family:inherit}
 .popup-compare-btn:hover{background:#1d4ed8}
-#city-focus-bar{position:absolute;top:10px;left:50%;transform:translateX(-50%);
-  z-index:1001;background:#fff;color:#1f2937;padding:7px 8px 7px 14px;
+/* The city-focus bar and the tract-selection banner share one look. */
+#city-focus-bar,#select-banner{position:absolute;top:10px;left:50%;transform:translateX(-50%);
+  width:max-content;max-width:calc(100% - 20px);z-index:1001;background:#fff;color:#1f2937;padding:7px 8px 7px 14px;
   border-radius:10px;font-size:13px;display:none;align-items:center;gap:10px;
   box-shadow:0 2px 10px rgba(0,0,0,0.14);border:1px solid #e5e7eb}
-#city-focus-bar.show{display:flex}
-#city-focus-bar .cf-name{font-weight:700;color:#111827}
-#city-focus-bar .cf-hint{color:#6b7280;font-size:11px}
-#city-focus-bar button{background:#fff;border:1px solid #d1d5db;border-radius:7px;
+#city-focus-bar.show,#select-banner.show{display:flex}
+/* Narrower than this, the bar no longer fits between the legend and the logos,
+   so it takes its own row under them. */
+@media (max-width:1599px){#city-focus-bar,#select-banner{top:90px}}
+/* Tract-level Data Layers draw above the tracts; while selecting, clicks pass through them. */
+#map.selecting .leaflet-landuse-pane .leaflet-interactive{pointer-events:none}
+#city-focus-bar .cf-name{font-weight:700;color:#111827;white-space:nowrap}
+.cf-stats{display:flex;flex-direction:column;line-height:1.35;font-size:12px;color:#374151}
+.cf-stats>span>b{color:#111827}
+.cf-stats .cf-sub{color:#6b7280}
+#city-focus-bar button,#select-banner button{background:#fff;border:1px solid #d1d5db;border-radius:7px;
   padding:5px 10px;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;
-  color:#374151;transition:all 0.15s}
-#city-focus-bar button:hover{background:#f3f4f6;border-color:#9ca3af}
-#city-focus-bar button.cf-primary{background:#2563eb;border-color:#2563eb;color:#fff}
-#city-focus-bar button.cf-primary:hover{background:#1d4ed8}
-#city-focus-bar button.cf-primary:disabled{opacity:0.6;cursor:wait}
-#city-focus-bar button.cf-exit{padding:5px 9px;color:#6b7280;font-weight:700}
+  color:#374151;transition:all 0.15s;white-space:nowrap}
+#city-focus-bar button:hover,#select-banner button:hover{background:#f3f4f6;border-color:#9ca3af}
+#city-focus-bar button.cf-primary,#select-banner button.cf-primary{background:#2563eb;border-color:#2563eb;color:#fff}
+#city-focus-bar button.cf-primary:hover,#select-banner button.cf-primary:hover{background:#1d4ed8}
+#city-focus-bar button.cf-primary:disabled,#select-banner button.cf-primary:disabled{opacity:0.6;cursor:wait}
+#city-focus-bar button.cf-exit,#select-banner button.cf-exit{padding:5px 9px;color:#6b7280;font-weight:700}
+#city-focus-bar button.cf-link,#select-banner button.cf-link{align-self:flex-start;background:none;border:none;padding:0;
+  color:#2563eb;font-size:12px;font-weight:600}
+#city-focus-bar button.cf-link:hover,#select-banner button.cf-link:hover{background:none;text-decoration:underline}
 
 #compare-modal{position:fixed;inset:0;z-index:2000;background:rgba(20,25,40,0.55);
   display:none;align-items:center;justify-content:center;
@@ -1748,16 +1759,20 @@ body.cb-mode .cmp-row.cmp-lower  .cmp-val-raw{color:#0072b2}
   padding:5px 10px;border:none;border-radius:4px;cursor:pointer;
   font-family:inherit}
 .popup-more-btn:hover{background:#1e40af}
-/* Secondary action: the one-page tract handout. Outlined rather than filled so
-   it reads as subordinate to the two blue primary actions above it. */
+/* Secondary actions: averaging tracts and the one-page tract handout. Outlined
+   rather than filled so they read as subordinate to the two blue primary actions. */
 .popup-pdf-btn{display:inline-block;background:#fff;color:#334155;font-size:11px;
   font-weight:600;padding:5px 10px;border:1px solid #cbd5e1;border-radius:4px;
   cursor:pointer;font-family:inherit}
 .popup-pdf-btn:hover{background:#f1f5f9;border-color:#94a3b8}
+.popup-select-btn{display:inline-block;background:#fff;color:#334155;font-size:11px;
+  font-weight:600;padding:5px 10px;border:1px solid #cbd5e1;border-radius:4px;
+  cursor:pointer;font-family:inherit}
+.popup-select-btn:hover{background:#f1f5f9;border-color:#94a3b8}
 .popup-pdf-btn:disabled{opacity:0.55;cursor:default}
 .popup-btn-row{display:flex;flex-direction:column;gap:6px;align-items:stretch;margin-top:8px}
 .popup-btn-row .popup-more-btn,.popup-btn-row .popup-compare-btn,
-.popup-btn-row .popup-pdf-btn{margin:0;width:100%;
+.popup-btn-row .popup-pdf-btn,.popup-btn-row .popup-select-btn{margin:0;width:100%;
   box-sizing:border-box;text-align:center;border-radius:6px}
 
 /* --- bottom-left control stack -------------------------------------------
@@ -1949,8 +1964,15 @@ body.cb-mode .cmp-row.cmp-lower  .cmp-val-raw{color:#0072b2}
   #map-opacity-slider{width:90px}
   .bm-thumb{width:46px;height:46px}
   /* Top-center status bars wrap and stay on-screen. */
-  #city-focus-bar,#compare-banner{max-width:calc(100vw - 20px);flex-wrap:wrap;
+  #city-focus-bar,#compare-banner,#select-banner{max-width:calc(100vw - 20px);flex-wrap:wrap;
     justify-content:center;row-gap:6px}
+  /* The city bar and the selection banner move to the bottom edge, full width,
+     clear of the menu, legend and logos; _fitPopupToMobileMap keeps popups above them. */
+  #city-focus-bar,#select-banner{top:auto;bottom:28px;left:10px;right:10px;transform:none;width:auto;max-width:none}
+  /* Their info bubble opens upward, across the bar. */
+  #city-focus-bar .info-ic,#select-banner .info-ic{position:static}
+  #city-focus-bar .info-pop,#select-banner .info-pop{top:auto;bottom:calc(100% + 8px);left:0;right:0;width:auto}
+  #city-focus-bar .info-pop::after,#select-banner .info-pop::after{display:none}
   /* Stack the side-by-side comparison modals into one scrolling column. */
   .cmp-body,.scn-cmp-body{grid-template-columns:1fr;overflow-y:auto}
   /* Tooltip bubbles never wider than the screen. */
@@ -2164,9 +2186,14 @@ body.cb-mode .cmp-row.cmp-lower  .cmp-val-raw{color:#0072b2}
   </div>
   <div id="city-focus-bar">
     <span class="cf-name" id="cf-name">—</span>
-    <span class="cf-hint">click tracts to explore</span>
+    <span class="cf-stats" id="cf-stats" aria-live="polite"></span>
     <button class="cf-primary" id="cf-pdf-btn" onclick="downloadCityPdf()">Export risk PDF</button>
     <button aria-label="Exit city view" class="cf-exit" onclick="exitCityView()" title="Exit city view (ESC)">&times;</button>
+  </div>
+  <div id="select-banner">
+    <span class="cf-stats" id="sel-stats" aria-live="polite"></span>
+    <button class="cf-primary" id="sel-pdf-btn" onclick="downloadSelectionPdf()">Export risk PDF</button>
+    <button aria-label="Done selecting" class="cf-exit" onclick="endSelect()" title="Done selecting (ESC)">&times;</button>
   </div>
 </div>
 
@@ -3558,8 +3585,10 @@ function _addrFindTract(lon, lat){
 function _addrPopupContent(gid){
   var html = null;
   if(tLayer) tLayer.eachLayer(function(lyr){
-    if(!html && lyr.feature && lyr.feature.properties.GEOID === gid && lyr.getPopup())
-      html = lyr.getPopup().getContent();
+    // Selection mode parks the tract popups on _selPopup.
+    var pop = lyr.getPopup() || lyr._selPopup;
+    if(!html && pop && lyr.feature && lyr.feature.properties.GEOID === gid)
+      html = pop.getContent();
   });
   return html || ('<div style="font-family:sans-serif;font-size:13px;line-height:1.6">'+
     '<b>Tract '+gid.slice(-6)+'</b><br>'+
@@ -4240,9 +4269,10 @@ if(JURIS){
           }
           return;
         }
+        if(selectMode){var si=_tractIdxAt(e.latlng);if(si>=0)toggleSelTract(si);return;}
         focusCity(name);
       });
-      lyr.bindTooltip(f.properties.NAME+" \\u2014 click to zoom in",{sticky:true,className:"juris-tip"});
+      lyr.bindTooltip(function(){return f.properties.NAME+(selectMode?"":" \\u2014 click to zoom in");},{sticky:true,className:"juris-tip"});
     };
   }
   // One layer per city, alphabetically sorted
@@ -4331,6 +4361,7 @@ function focusCity(name){
   try{map.fitBounds(lyr.getBounds(),{padding:[24,24]});}catch(e){}
   var bar=document.getElementById("city-focus-bar");
   document.getElementById("cf-name").textContent=name;
+  _refreshAreaStats();
   if(bar)bar.classList.add("show");
 }
 function exitCityView(){
@@ -4379,6 +4410,7 @@ if(typeof TRIBAL!=='undefined'&&TRIBAL&&TRIBAL.features&&TRIBAL.features.length)
           }
           return;
         }
+        if(selectMode){var si=_tractIdxAt(e.latlng);if(si>=0)toggleSelTract(si);return;}
         showTribalNoData(e.latlng,f.properties.NAME,t);
       });
       var label=f.properties.NAME+(t==='trust'?" (Trust Land)":"");
@@ -5165,7 +5197,9 @@ function _fitPopupToMobileMap(popup){
   if(!_isMobileLayout()){o.autoPanPaddingTopLeft=o.autoPanPaddingBottomRight=o.maxHeight=null;return;}
   var mc=map.getContainer(),mr=mc.getBoundingClientRect(),top=0,bot=mr.height,gap=6;
   function each(list,fn){Array.prototype.forEach.call(list,function(el){var r=el.getBoundingClientRect();if(r.height)fn(r);});}
-  each(document.querySelectorAll('#menu-toggle,#logos,#legend,#city-focus-bar,#compare-banner'),function(r){top=Math.max(top,r.bottom-mr.top);});
+  each(document.querySelectorAll('#menu-toggle,#logos,#legend,#compare-banner'),function(r){top=Math.max(top,r.bottom-mr.top);});
+  // On a phone the city bar and the selection banner sit at the bottom edge.
+  each(document.querySelectorAll('#city-focus-bar,#select-banner'),function(r){bot=Math.min(bot,r.top-mr.top);});
   each(mc.querySelectorAll('.leaflet-top .leaflet-control'),function(r){top=Math.max(top,r.bottom-mr.top);});
   each(mc.querySelectorAll('.leaflet-bottom .leaflet-control'),function(r){bot=Math.min(bot,r.top-mr.top);});
   o.autoPanPaddingTopLeft=[5,top+gap];
@@ -5192,6 +5226,9 @@ function drawTracts(){
       // Registered before bindPopup(), so it also runs before the popup
       // opens and autopans, which is when its phone padding has to be set.
       lyr.on("click",function(e){
+        // Selection mode: a click adds or drops the tract. Its popup is unbound
+        // for the duration (see _setTractPopups), so nothing opens.
+        if(selectMode){L.DomEvent.stopPropagation(e);toggleSelTract(fi);return;}
         _fitPopupToMobileMap(lyr.getPopup());
         if(compareMode==='awaiting'){
           L.DomEvent.stopPropagation(e);
@@ -5233,6 +5270,7 @@ function drawTracts(){
       h+='<div class="popup-btn-row">'+
         '<button class="popup-more-btn" onclick="map.closePopup();openDetailDrawer(\\''+p.GEOID+'\\')">Show more info \\u25b8</button>'+
         '<button class="popup-compare-btn" onclick="startCompare(\\''+p.GEOID+'\\')">Compare with another tract</button>'+
+        '<button class="popup-select-btn" onclick="startSelect(['+fi+'])">Average with other tracts</button>'+
         '<button class="popup-pdf-btn" onclick="downloadTractPdf(\\''+p.GEOID+'\\')">Export tract PDF</button>'+
       '</div>';
       h+='</div>';
@@ -5248,6 +5286,10 @@ function drawTracts(){
   }
   if(dsRenderOn){ if(DS_LAYERS[curLayer]) renderDownscaled(); else setDsRender(false); }   // recolor / auto-off on unsupported layer
   _updateBivLegend();   // bivariate legend tracks the downscaled-composite view
+  // The tract layer was rebuilt with fresh popups and, after compute() or a
+  // scenario switch, fresh composite scores.
+  if(selectMode)_setTractPopups(false);
+  _refreshAreaStats();
   showLegend();
 }
 
@@ -5757,6 +5799,7 @@ var compareSecond= null;
 var cmpMaps      = {a:null,b:null}; // mini-map instances
 
 function startCompare(geoid){
+  if(selectMode)endSelect();
   compareFirst=geoid;compareMode="awaiting";
   map.closePopup();
   document.getElementById('compare-first-id').textContent=geoid.slice(-6);
@@ -5786,6 +5829,14 @@ function closeCompareModal(){
   compareMode="off";compareFirst=null;compareSecond=null;
 }
 
+// The detail drawer, PDF and export dialogs, welcome dialog and tour close on Esc
+// through their own listeners. Note in the capture phase, before any of them runs,
+// whether one is open, so the same keypress does not also end a selection.
+var _escElsewhere=false;
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape')_escElsewhere=!!document.querySelector(
+    '#detail-modal.open,#pdf-modal.open,#export-modal.open,#welcome-modal.open,#tour-overlay.open');
+},true);
 document.addEventListener('keydown',function(e){
   if(e.key==='Escape'){
     var cityModal=document.getElementById('city-compare-modal');
@@ -5795,6 +5846,8 @@ document.addEventListener('keydown',function(e){
     else if(document.getElementById('compare-modal').classList.contains('open')){closeCompareModal();}
     else if(cityModal&&cityModal.classList.contains('open')){closeCityCompareModal();}
     else if(compareMode==='awaiting'){cancelCompare();}
+    // defaultPrevented: Esc closed the address suggestions.
+    else if(selectMode){if(!_escElsewhere&&!e.defaultPrevented)endSelect();}
     else if(focusedCity){exitCityView();}
   }
 });
@@ -5954,6 +6007,134 @@ function renderLstLegend(){
     '<span class="cmp-lst-bar" style="background:linear-gradient(to right,'+stops+')"></span>'+
     '<span class="cmp-lst-ticks">'+ticks+'</span>';
   el.style.display='flex';
+}
+
+/* ================================================================
+   AVERAGE TRACTS
+   The city-focus bar shows the focused city's average composite risk.
+   Selection mode (tract popup "Average with other tracts", or the city
+   bar's "Adjust tracts") lets you click tracts in or out and averages
+   those. Each reports a population-weighted mean (tracts weighted by
+   E_TOTPOP) and a simple mean (every tract counts once, as when averaging
+   popup scores by hand). Selection and compare-two-tracts both take map
+   clicks, so starting one ends the other.
+   ================================================================ */
+var selectMode=false;
+var selIdx={};      // tract index -> true while selected
+var selLayer=null;  // outline of the selected tracts
+
+function _areaStats(idxs){
+  var n=0,sum=0,pop=0,wsum=0,wv=0;
+  for(var i=0;i<idxs.length;i++){
+    var pr=GJ.features[idxs[i]].properties,w=+pr.E_TOTPOP||0,v=pr._comp;
+    pop+=w;
+    if(v==null||isNaN(v))continue;
+    n++;sum+=v;
+    if(w>0){wsum+=w;wv+=w*v;}
+  }
+  return {n:n,pop:pop,mean:n?sum/n:null,wmean:wsum?wv/wsum:null};
+}
+function _areaInfo(sel){
+  return '<b>Population-weighted</b>: each tract counts in proportion to its residents '+
+    '(ACS 2018&ndash;2022, via CDC SVI), so this is the composite risk of the average resident. '+
+    '<b>Simple mean</b>: every tract counts once, the same as averaging the tract scores by hand. '+
+    // Degree-days x Vulnerability (compMax set) is not a countywide rank.
+    (results&&results.compMax?'':'Composite risk ranks tracts against the rest of San Diego County, '+
+      'so the average is relative too. ')+
+    'It updates when you rebuild the map or switch scenario.'+
+    (sel?'':' A tract counts toward the city its center falls in; '+
+      'use Adjust tracts to add or drop tracts on the boundary.');
+}
+// Up to three short lines, so the bar stays narrow enough to clear the logos.
+function _areaStatsHtml(idxs,sel){
+  var last=sel?'<span class="cf-sub">Click tracts to add or remove them'+
+      (idxs.length?' &middot; <button class="cf-link" onclick="clearSelect()">Clear all</button>':'')+'</span>':
+    '<button class="cf-link" onclick="selectCityTracts()" title="Start from this city&rsquo;s tracts, then click tracts to add or remove them">Adjust tracts</button>';
+  if(!idxs.length)return last;
+  var st=_areaStats(idxs);
+  var counts=idxs.length+(idxs.length===1?' tract':' tracts')+' &middot; '+
+    Math.round(st.pop).toLocaleString()+' residents';
+  if(!st.n)return '<span class="cf-sub">Build the map to see composite risk</span>'+
+    '<span class="cf-sub">'+counts+'</span>'+last;
+  var info=_areaInfo(sel);
+  function f(v){return v==null?'&mdash;':v.toFixed(0);}
+  return '<span>Avg composite risk <b>'+f(st.wmean)+'</b> <span class="cf-sub">population-weighted</span>'+ic(info)+'</span>'+
+    '<span>'+f(st.mean)+' <span class="cf-sub">simple mean &middot; '+counts+'</span></span>'+last;
+}
+function _refreshAreaStats(){
+  if(focusedCity){
+    var cs=document.getElementById('cf-stats');
+    if(cs)cs.innerHTML=_areaStatsHtml(_jurisTractIdxs(focusedCity),false);
+  }
+  if(selectMode){
+    var ids=_selList();
+    document.getElementById('sel-stats').innerHTML=_areaStatsHtml(ids,true);
+    document.getElementById('sel-pdf-btn').disabled=!ids.length;
+  }
+}
+function _selList(){return Object.keys(selIdx).map(Number);}
+// City and tribal outlines sit above the tracts, so their clicks come here.
+function _tractIdxAt(latlng){
+  var pt=[latlng.lng,latlng.lat];
+  for(var i=0;i<GJ.features.length;i++){if(_ptInGeometry(pt,GJ.features[i].geometry))return i;}
+  return -1;
+}
+// Leaflet opens a bound popup on every click, so selection mode parks each
+// tract's popup on its layer and binds it again when the mode ends.
+function _setTractPopups(on){
+  if(!tLayer)return;
+  tLayer.eachLayer(function(l){
+    if(on){if(l._selPopup){l.bindPopup(l._selPopup);l._selPopup=null;}}
+    else if(l.getPopup()){l._selPopup=l.getPopup();l.unbindPopup();}
+  });
+}
+function _redrawSelLayer(){
+  if(selLayer){map.removeLayer(selLayer);selLayer=null;}
+  var ids=_selList();
+  if(!ids.length)return;
+  if(!map.getPane('selPane')){var pn=map.createPane('selPane');pn.style.zIndex=460;pn.style.pointerEvents='none';}
+  var feats=ids.map(function(i){return GJ.features[i];});
+  // A white halo under a dark line reads on every palette, colorblind ones included.
+  selLayer=L.layerGroup([
+    L.geoJSON(feats,{pane:'selPane',interactive:false,style:{fill:false,color:'#fff',weight:5}}),
+    L.geoJSON(feats,{pane:'selPane',interactive:false,style:{fill:false,color:'#111827',weight:2.5}})
+  ]).addTo(map);
+}
+function startSelect(idxs){
+  if(compareMode==='awaiting')cancelCompare();
+  map.closePopup();
+  // Already selecting (the address-search popup's button): add to the picks, don't replace them.
+  if(!selectMode)selIdx={};
+  (idxs||[]).forEach(function(i){selIdx[i]=true;});
+  if(!selectMode){selectMode=true;_setTractPopups(false);}
+  map.getContainer().classList.add('selecting');
+  // The banner takes the city bar's spot; Done brings the bar back.
+  document.getElementById('city-focus-bar').classList.remove('show');
+  document.getElementById('select-banner').classList.add('show');
+  _redrawSelLayer();
+  _refreshAreaStats();
+}
+function selectCityTracts(){
+  if(focusedCity)startSelect(_jurisTractIdxs(focusedCity));
+}
+function toggleSelTract(i){
+  if(selIdx[i])delete selIdx[i];else selIdx[i]=true;
+  _redrawSelLayer();
+  _refreshAreaStats();
+}
+function clearSelect(){
+  selIdx={};
+  _redrawSelLayer();
+  _refreshAreaStats();
+}
+function endSelect(){
+  if(!selectMode)return;
+  selectMode=false;selIdx={};
+  map.getContainer().classList.remove('selecting');
+  _setTractPopups(true);
+  _redrawSelLayer();
+  document.getElementById('select-banner').classList.remove('show');
+  if(focusedCity){document.getElementById('city-focus-bar').classList.add('show');_refreshAreaStats();}
 }
 
 /* ================================================================
@@ -6746,7 +6927,10 @@ function _captureStudyAreaMap(opts){
   // A scoped export cuts the tracts to a set of jurisdictions and outlines only
   // those: the map PDF's selection (opts.scope, from _pdfSelectedScope) or the
   // city-focus PDF's one city (opts.jurisName).
-  var scope=opts.scope||(opts.jurisName?{cities:[opts.jurisName],unincorp:false,tribal:[],names:[opts.jurisName]}:null);
+  // opts.tracts (tract indices: the selection PDF) cuts to those tracts alone and
+  // outlines no jurisdiction.
+  var scope=opts.scope||(opts.jurisName?{cities:[opts.jurisName],unincorp:false,tribal:[],names:[opts.jurisName]}:null)||
+    (opts.tracts?{cities:[],unincorp:false,tribal:[],names:[]}:null);
   return new Promise(function(resolve,reject){
     // Logical figure size; canvas is rendered at 2x for retina-print output.
     // opts.width widens the frame to fit a caller's page.
@@ -7168,6 +7352,7 @@ function _captureStudyAreaMap(opts){
       if(typeof TRIBAL!=='undefined'&&TRIBAL)
         clipFeats=clipFeats.concat(TRIBAL.features.filter(function(f){
           return scope.tribal.indexOf(tribalGroupKey(f.properties.NAME))>=0;}));
+      if(opts.tracts)clipFeats=opts.tracts.map(function(i){return GJ.features[i];});
     }
     // Tracts — colored using the live `fcolor()` against current pillar/var state
     function drawTracts(c){
@@ -7538,12 +7723,32 @@ function _pdfGradientBar(pdf,x,y,w,h,stops){
 }
 
 // City-scoped two-panel figure: composite risk (left) + dominant driver (right),
-// mirroring the user-guide hero figure but framed and clipped to one city. Builds
-// the composite first if it hasn't been computed yet.
+// mirroring the user-guide hero figure but framed and clipped to one city, with
+// the city bar's averages and the tracts behind them.
 function downloadCityPdf(){
   var name=focusedCity;
   if(!name||!jurisLayers[name]){return;}
-  var btn=document.getElementById('cf-pdf-btn');
+  var idxs=_jurisTractIdxs(name);
+  _areaPdf({title:name,idxs:idxs,bounds:jurisLayers[name].getBounds(),jurisName:name,
+    btn:document.getElementById('cf-pdf-btn'),
+    note:'The maps show all of '+name+'; the averages cover the '+idxs.length+
+      (idxs.length===1?' tract':' tracts')+' whose center falls inside it, listed on page 2.'});
+}
+// The same figure cut to the tracts picked in selection mode.
+function downloadSelectionPdf(){
+  var idxs=_selList();
+  if(!idxs.length)return;
+  _areaPdf({title:'Selected tracts',idxs:idxs,tracts:idxs,
+    bounds:L.geoJSON(idxs.map(function(i){return GJ.features[i];})).getBounds(),
+    btn:document.getElementById('sel-pdf-btn'),
+    note:'The averages cover the '+idxs.length+(idxs.length===1?' tract':' tracts')+
+      ' selected on the map, listed on page 2.'});
+}
+// o: title; idxs, the tracts averaged; bounds; jurisName or tracts, what the maps
+// are cut to; btn, disabled while it runs; note, printed under the averages.
+// Builds the composite first if it hasn't been computed yet.
+function _areaPdf(o){
+  var btn=o.btn;
   if(btn)btn.disabled=true;
   function bail(msg){
     if(btn)btn.disabled=false;
@@ -7556,28 +7761,29 @@ function downloadCityPdf(){
     compute();
     if(!results){bail('Turn on at least one variable, then export.');return;}
   }
-  var bounds=jurisLayers[name].getBounds();
   var prevLayer=curLayer, prevRaw=rawVar;
   function restore(){curLayer=prevLayer;rawVar=prevRaw;}
+  function capture(){
+    return _captureStudyAreaMap({bounds:o.bounds,jurisName:o.jurisName,tracts:o.tracts,minimal:true});
+  }
   _pdfShow('Loading PDF library\\u2026');
   _ensurePdfLibs().then(function(){
-    _pdfShow('Rendering '+name+' \\u2014 composite\\u2026');
+    _pdfShow('Rendering '+o.title+' \\u2014 composite\\u2026');
     rawVar=null;curLayer='composite';
-    return _captureStudyAreaMap({bounds:bounds,jurisName:name,minimal:true});
+    return capture();
   }).then(function(canvasL){
-    _pdfShow('Rendering '+name+' \\u2014 dominant driver\\u2026');
+    _pdfShow('Rendering '+o.title+' \\u2014 dominant driver\\u2026');
     rawVar=null;curLayer='driver';
-    return _captureStudyAreaMap({bounds:bounds,jurisName:name,minimal:true})
-      .then(function(canvasR){return [canvasL,canvasR];});
+    return capture().then(function(canvasR){return [canvasL,canvasR];});
   }).then(function(pair){
     _pdfShow('Building PDF\\u2026');
     restore();
-    _heroPdfTwoPanel(pair[0],pair[1],{jurisName:name});
+    _heroPdfTwoPanel(pair[0],pair[1],{title:o.title,idxs:o.idxs,note:o.note});
     _pdfHide();
     if(btn)btn.disabled=false;
   }).catch(function(err){
     restore();
-    console.error('City PDF export failed:',err);
+    console.error('Risk PDF export failed:',err);
     _pdfHide();
     if(btn)btn.disabled=false;
     var bar=document.getElementById('error-bar');
@@ -7595,6 +7801,8 @@ function _heroPdfTwoPanel(cL,cR,opts){
   var pw=pdf.internal.pageSize.getWidth();   // 792
   var ph=pdf.internal.pageSize.getHeight();  // 612
   var M=36;
+  var name=opts.title||'';
+  var dt=new Date();
 
   // ── Title band ─────────────────────────────────────────────
   pdf.setFillColor(247,249,252);pdf.rect(0,0,pw,72,'F');
@@ -7602,14 +7810,37 @@ function _heroPdfTwoPanel(cL,cR,opts){
   pdf.setFont('helvetica','bold');pdf.setFontSize(20);pdf.setTextColor(15,23,42);
   pdf.text('San Diego Heat Risk Explorer',M,36);
   pdf.setFont('helvetica','normal');pdf.setFontSize(11);pdf.setTextColor(71,85,105);
-  var lead=(opts.jurisName?opts.jurisName+'  \\u2014  ':'')+'Composite Risk & Dominant Driver';
+  var lead=(name?name+'  \\u2014  ':'')+'Composite Risk & Dominant Driver';
   pdf.text(lead,M,55);
   pdf.setTextColor(120,130,148);
   pdf.text('  \\u2022  '+_scenarioLabel()+_combinePdfTag(),M+pdf.getTextWidth(lead),55);
 
+  // ── Averages over opts.idxs, as the city bar or selection banner shows them ──
+  var top=90;
+  if(opts.idxs&&opts.idxs.length){
+    var st=_areaStats(opts.idxs);
+    var fmt=function(v){return v==null?'\\u2014':v.toFixed(0);};
+    var head='Avg composite risk '+fmt(st.wmean);
+    pdf.setFont('helvetica','bold');pdf.setFontSize(12);pdf.setTextColor(15,23,42);
+    pdf.text(head,M,96);
+    var headW=pdf.getTextWidth(head);
+    pdf.setFont('helvetica','normal');pdf.setTextColor(71,85,105);
+    pdf.text('  population-weighted  \\u00b7  '+fmt(st.mean)+' simple mean  \\u00b7  '+
+      opts.idxs.length+(opts.idxs.length===1?' tract':' tracts')+'  \\u00b7  '+
+      Math.round(st.pop).toLocaleString('en-US')+' residents',M+headW,96);
+    pdf.setFontSize(8);pdf.setTextColor(120,130,148);
+    var note=pdf.splitTextToSize((opts.note?opts.note+' ':'')+
+      'Population-weighted: each tract counts in proportion to its residents (ACS 2018\\u20132022, via CDC SVI). '+
+      'Simple mean: each tract counts once.'+
+      // Degree-days x Vulnerability (compMax set) is not a countywide rank.
+      (results&&results.compMax?'':' Composite risk ranks tracts against the rest of San Diego County.'),pw-2*M);
+    pdf.text(note,M,109);
+    top=109+note.length*9.2+4;
+  }
+
   // ── Two panels side by side ────────────────────────────────
   var gap=22, capH=15, legH=40;
-  var top=90, bottom=ph-58;
+  var bottom=ph-58;
   var colW=(pw-2*M-gap)/2;
   var imgAreaH=(bottom-top)-capH-legH;
   var ratio=cL.width/cL.height;
@@ -7657,19 +7888,55 @@ function _heroPdfTwoPanel(cL,cR,opts){
   placePanel(cL,M,'Composite Risk','composite');
   placePanel(cR,M+colW+gap,'Dominant Driver','driver');
 
-  // ── Footer ─────────────────────────────────────────────────
-  pdf.setDrawColor(226,232,240);pdf.setLineWidth(0.5);pdf.line(M,ph-46,pw-M,ph-46);
-  pdf.setFontSize(8);pdf.setTextColor(100,116,139);
-  var dt=new Date();
+  // ── Footer, on every page ──────────────────────────────────
   var dStr=dt.toLocaleString(undefined,{year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});
-  pdf.text('Cite as: '+EXPORT_META.citation,M,ph-30);
-  pdf.text('Generated '+dStr+'  \\u00b7  Sources: LOCA2 downscaled CMIP6 \\u00b7 USGS Landsat \\u00b7 NOAA HRRR \\u00b7 CDC PLACES & SVI \\u00b7 Healthy Places Index',M,ph-18);
-  var url='cccia-sio.github.io/socal-heat-hub';
-  pdf.setFont('helvetica','bold');pdf.setTextColor(37,99,235);
-  var urlW=pdf.getTextWidth(url);pdf.text(url,pw-M-urlW,ph-18);
+  function footer(){
+    pdf.setDrawColor(226,232,240);pdf.setLineWidth(0.5);pdf.line(M,ph-46,pw-M,ph-46);
+    pdf.setFont('helvetica','normal');pdf.setFontSize(8);pdf.setTextColor(100,116,139);
+    pdf.text('Cite as: '+EXPORT_META.citation,M,ph-30);
+    pdf.text('Generated '+dStr+'  \\u00b7  Sources: LOCA2 downscaled CMIP6 \\u00b7 USGS Landsat \\u00b7 NOAA HRRR \\u00b7 CDC PLACES & SVI \\u00b7 Healthy Places Index',M,ph-18);
+    var url='cccia-sio.github.io/socal-heat-hub';
+    pdf.setFont('helvetica','bold');pdf.setTextColor(37,99,235);
+    var urlW=pdf.getTextWidth(url);pdf.text(url,pw-M-urlW,ph-18);
+  }
+  footer();
+
+  // ── Page 2+: the tracts averaged, so the numbers can be checked ──
+  if(opts.idxs&&opts.idxs.length){
+    _ensureTractJuris();
+    var rows=opts.idxs.slice().sort(function(a,b){
+      var ga=GJ.features[a].properties.GEOID,gb=GJ.features[b].properties.GEOID;
+      return ga<gb?-1:ga>gb?1:0;
+    });
+    // Left edges of tract and city; right edges of residents and score.
+    var cx=[M,M+100,M+330,M+430], y=0;
+    var tableHead=function(){
+      pdf.addPage();
+      pdf.setFont('helvetica','bold');pdf.setFontSize(13);pdf.setTextColor(15,23,42);
+      pdf.text('Tracts averaged'+(name?'  \\u2014  '+name:''),M,M+8);
+      y=M+34;
+      pdf.setFontSize(9);pdf.setTextColor(71,85,105);
+      pdf.text('Tract (GEOID)',cx[0],y);pdf.text('City',cx[1],y);
+      pdf.text('Residents',cx[2],y,{align:'right'});pdf.text('Composite risk',cx[3],y,{align:'right'});
+      pdf.setDrawColor(203,213,225);pdf.setLineWidth(0.6);pdf.line(M,y+5,cx[3],y+5);
+      y+=18;
+      pdf.setFont('helvetica','normal');pdf.setTextColor(30,41,59);
+    };
+    tableHead();
+    rows.forEach(function(i){
+      if(y>ph-58){footer();tableHead();}
+      var pr=GJ.features[i].properties;
+      pdf.text(pr.GEOID,cx[0],y);
+      pdf.text(_tractJurisName[i]||'Unincorporated',cx[1],y);
+      pdf.text(Math.round(+pr.E_TOTPOP||0).toLocaleString('en-US'),cx[2],y,{align:'right'});
+      pdf.text(pr._comp!=null?pr._comp.toFixed(0):'\\u2014',cx[3],y,{align:'right'});
+      y+=13;
+    });
+    footer();
+  }
 
   var ts=dt.toISOString().replace(/[:.]/g,'-').slice(0,19);
-  var slug=opts.jurisName?('_'+opts.jurisName.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')):'';
+  var slug=name?('_'+name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')):'';
   pdf.save('san_diego_heat_risk'+slug+'_'+ts+'.pdf');
 }
 
